@@ -1,0 +1,17 @@
+{
+  "comment": "ビルド時に取得する埋め込み Python。ユーザー向けインストーラーには同梱し、実行時には再取得しない。",
+  "tag": "20260325",
+  "python": "3.12.13",
+  "windows-amd64": {
+    "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20260325/cpython-3.12.13+20260325-x86_64-pc-windows-msvc-install_only_stripped.tar.gz"
+  },
+  "windows-arm64": {
+    "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20260325/cpython-3.12.13+20260325-aarch64-pc-windows-msvc-install_only_stripped.tar.gz"
+  },
+  "darwin-arm64": {
+    "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20260325/cpython-3.12.13+20260325-aarch64-apple-darwin-install_only_stripped.tar.gz"
+  },
+  "darwin-x86_64": {
+    "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20260325/cpython-3.12.13+20260325-x86_64-apple-darwin-install_only_stripped.tar.gz"
+  }
+}

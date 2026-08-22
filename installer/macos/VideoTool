@@ -1,0 +1,6 @@
+#!/bin/bash
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/../Resources" && pwd)"
+export VIDEOTOOL_HOME="$ROOT"
+export PATH="$ROOT/bin:$PATH"
+exec "$ROOT/runtime/bin/python3" "$ROOT/tools/launcher.py"

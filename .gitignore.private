@@ -1,0 +1,33 @@
+# === PRIVATE MODE (GitLab) ===
+# Allows .cursor/, .serena/, .env, keys, etc. to be committed.
+# Switch with: .\scripts\git-mode.ps1 private
+
+# Logs
+logs
+*.log
+videotool.log
+
+# Regenerable runtimes / builds (still excluded)
+.venv/
+__pycache__/
+*.pyc
+bin/
+dist/
+installer/payload/
+
+# Local git mode marker (never commit)
+.git-mode
+
+# Editor / OS
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+.idea
+.DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+Thumbs.db
+desktop.ini

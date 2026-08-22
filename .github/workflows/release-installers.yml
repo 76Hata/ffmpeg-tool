@@ -1,0 +1,40 @@
+name: Release installers
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Inno Setup
+        run: choco install innosetup -y
+      - name: Build Setup.exe
+        run: powershell -ExecutionPolicy Bypass -File installer/windows/build.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-installer
+          path: dist/*.exe
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build pkg
+        run: |
+          chmod +x installer/macos/build_pkg.sh installer/macos/VideoTool installer/macos/scripts/postinstall
+          installer/macos/build_pkg.sh darwin-arm64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-installer
+          path: dist/*.pkg

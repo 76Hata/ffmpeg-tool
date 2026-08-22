@@ -1,0 +1,17 @@
+#!/bin/bash
+set -euo pipefail
+DEST="${2:-/}"
+APP="${DEST%/}/Applications/VideoTool.app"
+RESOURCES="$APP/Contents/Resources"
+PYTHON="$RESOURCES/runtime/bin/python3"
+
+if [[ ! -x "$PYTHON" ]]; then
+  echo "embedded python not found: $PYTHON" >&2
+  exit 1
+fi
+
+"$PYTHON" "$RESOURCES/tools/fetch_ffmpeg.py" --dest "$RESOURCES"
+
+# ダウンロードしたバイナリの quarantine は fetch_ffmpeg 側でも外すが、.app 全体も解除する
+xattr -dr com.apple.quarantine "$APP" || true
+exit 0

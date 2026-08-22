@@ -1,0 +1,6 @@
+[server]
+# 大容量ファイルのアップロードに対応（単位: MB）
+maxUploadSize = 10240
+
+[browser]
+gatherUsageStats = false

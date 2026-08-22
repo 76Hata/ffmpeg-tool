@@ -1,0 +1,61 @@
+{
+  "comment": "インストール時に取得する ffmpeg/ffprobe。URL と SHA256 は固定。latest リダイレクトは使わない。",
+  "windows-amd64": {
+    "version": "8.1.2",
+    "source": "BtbN/FFmpeg-Builds autobuild-2026-08-21-13-40 GPL static",
+    "license": "GPL",
+    "archives": [
+      {
+        "url": "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-08-21-13-40/ffmpeg-n8.1.2-44-g7c533d0f86-win64-gpl-8.1.zip",
+        "sha256": "827762aba79aa27b397a00607b5e2afe717d4d83264aa753085fb7335ea932f0",
+        "binaries": ["ffmpeg.exe", "ffprobe.exe"]
+      }
+    ]
+  },
+  "windows-arm64": {
+    "version": "8.1.2",
+    "source": "BtbN/FFmpeg-Builds autobuild-2026-08-21-13-40 GPL static",
+    "license": "GPL",
+    "archives": [
+      {
+        "url": "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-08-21-13-40/ffmpeg-n8.1.2-44-g7c533d0f86-winarm64-gpl-8.1.zip",
+        "sha256": "7a160e48bb180cedd39e45602ae80b82bc70b73fdc0affccce56ff2174f4f3e5",
+        "binaries": ["ffmpeg.exe", "ffprobe.exe"]
+      }
+    ]
+  },
+  "darwin-arm64": {
+    "version": "8.1",
+    "source": "osxexperts.net Apple Silicon static",
+    "license": "GPL",
+    "archives": [
+      {
+        "url": "https://www.osxexperts.net/ffmpeg81arm.zip",
+        "sha256": "9a08d61f9328e8164ba560ee7a79958e357307fcfeea6fe626b7d66cdc287028",
+        "binaries": ["ffmpeg"]
+      },
+      {
+        "url": "https://www.osxexperts.net/ffprobe81arm.zip",
+        "sha256": "aab17ac7379c1178aaf400c3ef36cdb67db0b75b1a23eeef2cb9f658be8844e6",
+        "binaries": ["ffprobe"]
+      }
+    ]
+  },
+  "darwin-x86_64": {
+    "version": "8.0",
+    "source": "osxexperts.net Intel static",
+    "license": "GPL",
+    "archives": [
+      {
+        "url": "https://www.osxexperts.net/ffmpeg80intel.zip",
+        "sha256": "df3f1e3facdc1ae0ad0bd898cdfb072fbc9641bf47b11f172844525a05db8d11",
+        "binaries": ["ffmpeg"]
+      },
+      {
+        "url": "https://www.osxexperts.net/ffprobe80intel.zip",
+        "sha256": "5228e651e2bd67bb55819b27f6138351587b16d2b87446007bf35b7cf930d891",
+        "binaries": ["ffprobe"]
+      }
+    ]
+  }
+}

@@ -1,0 +1,29 @@
+# Logs
+logs
+*.log
+videotool.log
+
+# Regenerable runtimes / builds
+.venv/
+__pycache__/
+*.pyc
+bin/
+dist/
+installer/payload/
+
+# Local git mode marker (never commit)
+.git-mode
+
+# Editor / OS
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+.idea
+.DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+Thumbs.db
+desktop.ini

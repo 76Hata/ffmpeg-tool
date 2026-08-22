@@ -1,0 +1,13 @@
+このインストーラーには ffmpeg は含まれません。
+
+インストールの最後に、FFmpeg プロジェクトが掲載している
+コミュニティビルド（BtbN / Windows GPL 静的ビルド）を
+インターネットからダウンロードします。
+
+ffmpeg は GPL ライセンスです。
+詳細: https://ffmpeg.org/legal.html
+取得元: https://ffmpeg.org/download.html
+
+ダウンロードに失敗した場合は、スタートメニューの
+「VideoTool (ffmpeg 再取得)」からやり直してください。
+ネットワーク接続が必要です。
