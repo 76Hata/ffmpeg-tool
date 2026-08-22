@@ -1,35 +1,34 @@
-"""
-ffmpeg 動画処理ツール — Streamlit UI
-"""
+"""VideoTool — デスクトップ UI。サーバもブラウザも使わない。"""
+from __future__ import annotations
+
+import json
 import os
 import subprocess
 import sys
-import tempfile
+import threading
 import time
+import tkinter as tk
 from dataclasses import dataclass
 from pathlib import Path
-
-import streamlit as st
+from tkinter import filedialog, messagebox, ttk
 
 from lib.ffmpeg_utils import get_ffmpeg_path
-from lib.video_processor import (
-    AUDIO_FORMATS,
-    SUPPORTED_VIDEO_EXTS,
-    extract_audio,
-    resize_video,
-)
-from lib.transcriber import MODEL_SIZES, DEFAULT_MODEL, transcribe
+from lib.paths import get_settings_path
+from lib.transcriber import DEFAULT_MODEL, MODEL_SIZES, transcribe
+from lib.video_processor import AUDIO_FORMATS, SUPPORTED_VIDEO_EXTS, extract_audio, resize_video
 
-# ─────────────────────────────────────────────
-# データ構造
-# ─────────────────────────────────────────────
+STATUS_PENDING = "待機中"
+STATUS_PROCESSING = "処理中"
+STATUS_DONE = "完了"
+STATUS_ERROR = "エラー"
 
-STATUS_PENDING = "⏳ 待機中"
-STATUS_PROCESSING = "🔄 処理中"
-STATUS_DONE = "✅ 完了"
-STATUS_ERROR = "❌ エラー"
-
-ICON = {"⏳ 待機中": "⏳", "🔄 処理中": "🔄", "✅ 完了": "✅", "❌ エラー": "❌"}
+PRESETS = {
+    "カスタム": None,
+    "1920x1080 (Full HD)": (1920, 1080),
+    "1280x720 (HD)": (1280, 720),
+    "854x480 (480p)": (854, 480),
+    "640x360 (360p)": (640, 360),
+}
 
 
 @dataclass
@@ -40,21 +39,15 @@ class FileItem:
     status: str = STATUS_PENDING
     message: str = ""
     elapsed: float = 0.0
-    temp: bool = False  # Streamlit upload 由来の一時ファイル
 
 
-def _scan_folder(folder: str) -> list[FileItem]:
-    items: list[FileItem] = []
-    for p in sorted(Path(folder).iterdir()):
-        if p.suffix.lower() in SUPPORTED_VIDEO_EXTS:
-            items.append(
-                FileItem(
-                    path=str(p),
-                    name=p.name,
-                    size_mb=p.stat().st_size / 1024 / 1024,
-                )
-            )
-    return items
+def _ensure_home() -> Path:
+    home = Path(__file__).resolve().parent
+    os.environ.setdefault("VIDEOTOOL_HOME", str(home))
+    bin_dir = str(home / "bin")
+    os.environ["PATH"] = bin_dir + os.pathsep + os.environ.get("PATH", "")
+    os.chdir(home)
+    return home
 
 
 def _format_size(mb: float) -> str:
@@ -71,462 +64,577 @@ def _format_elapsed(sec: float) -> str:
     return f"{int(sec // 60)}m {sec % 60:.0f}s"
 
 
-def _pick_directory(initial: str) -> str:
-    """ネイティブのフォルダ選択ダイアログを出す。キャンセル時は空文字。"""
-    start = initial if initial and Path(initial).is_dir() else str(Path.home())
-    script = (
-        "import sys\n"
-        "import tkinter as tk\n"
-        "from tkinter import filedialog\n"
-        "root = tk.Tk()\n"
-        "root.withdraw()\n"
-        "root.attributes('-topmost', True)\n"
-        "path = filedialog.askdirectory(initialdir=sys.argv[1])\n"
-        "print(path, end='')\n"
-    )
-    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    completed = subprocess.run(
-        [sys.executable, "-c", script, start],
-        capture_output=True,
-        text=True,
-        timeout=600,
-        creationflags=flags,
-    )
-    if completed.returncode != 0:
-        err = (completed.stderr or completed.stdout or "フォルダ選択ダイアログを開けませんでした").strip()
-        raise RuntimeError(err)
-    return completed.stdout.strip()
-
-
-def _open_in_file_manager(path: str) -> None:
+def open_in_file_manager(path: str) -> None:
     folder = Path(path).expanduser()
     folder.mkdir(parents=True, exist_ok=True)
     target = str(folder.resolve())
     if sys.platform == "win32":
-        os.startfile(target)
+        subprocess.Popen(["explorer", target], close_fds=True)
     elif sys.platform == "darwin":
-        subprocess.run(["open", target], check=False)
+        subprocess.Popen(["open", target])
     else:
-        subprocess.run(["xdg-open", target], check=False)
+        subprocess.Popen(["xdg-open", target])
 
 
-# ─────────────────────────────────────────────
-# セッション初期化
-# ─────────────────────────────────────────────
-
-def _init_state() -> None:
-    if "file_list" not in st.session_state:
-        st.session_state.file_list = []
-    if "logs" not in st.session_state:
-        st.session_state.logs = []
-    if "processing" not in st.session_state:
-        st.session_state.processing = False
-    if "log_seq" not in st.session_state:
-        st.session_state.log_seq = 0
-    if "output_dir_pick" in st.session_state:
-        st.session_state.output_dir = st.session_state.pop("output_dir_pick")
-    if "output_dir" not in st.session_state:
-        st.session_state.output_dir = str(Path.home() / "ffmpeg-output")
+def _scan_folder(folder: str) -> list[FileItem]:
+    items: list[FileItem] = []
+    for p in sorted(Path(folder).iterdir()):
+        if p.suffix.lower() in SUPPORTED_VIDEO_EXTS:
+            items.append(
+                FileItem(path=str(p), name=p.name, size_mb=p.stat().st_size / 1024 / 1024)
+            )
+    return items
 
 
-# ─────────────────────────────────────────────
-# ファイルリスト表示
-# ─────────────────────────────────────────────
-
-def _render_file_table(status_placeholders: dict) -> None:
-    """ファイルリストをテーブル形式で表示する。"""
-    if not st.session_state.file_list:
-        return
-
-    header_cols = st.columns([0.4, 3.5, 1.2, 1.8, 1.5, 1.2])
-    for col, label in zip(header_cols, ["No.", "ファイル名", "サイズ", "ステータス", "メッセージ", "処理時間"]):
-        col.markdown(f"**{label}**")
-    st.divider()
-
-    for i, item in enumerate(st.session_state.file_list):
-        key = f"row_{i}"
-        if key not in status_placeholders:
-            status_placeholders[key] = st.empty()
-        with status_placeholders[key].container():
-            cols = st.columns([0.4, 3.5, 1.2, 1.8, 1.5, 1.2])
-            cols[0].write(str(i + 1))
-            cols[1].write(item.name)
-            cols[2].write(_format_size(item.size_mb))
-            cols[3].write(item.status)
-            cols[4].write(item.message[:30] if item.message else "")
-            cols[5].write(_format_elapsed(item.elapsed))
+def _read_settings() -> dict:
+    path = get_settings_path()
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return data if isinstance(data, dict) else {}
 
 
-# ─────────────────────────────────────────────
-# 処理実行
-# ─────────────────────────────────────────────
+def _write_settings(data: dict) -> None:
+    path = get_settings_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
 
-def _process_all(
-    mode: str,
-    output_dir: str,
-    params: dict,
-    status_placeholders: dict,
-    progress_area,
-    log_area,
-) -> None:
-    """全ファイルをバッチ処理する。"""
-    Path(output_dir).mkdir(parents=True, exist_ok=True)
-    total = len(st.session_state.file_list)
-    overall_bar = progress_area.progress(0, text="処理開始中...")
 
-    for idx, item in enumerate(st.session_state.file_list):
-        if item.status in (STATUS_DONE, STATUS_ERROR):
-            continue
+class VideoToolApp:
+    def __init__(self, root: tk.Tk) -> None:
+        self.root = root
+        self.root.title("VideoTool")
+        self.root.geometry("980x720")
+        self.root.minsize(820, 600)
+        if sys.platform == "win32":
+            self.root.option_add("*Font", ("Yu Gothic UI", 10))
 
-        item.status = STATUS_PROCESSING
-        item.message = "処理中..."
-        start = time.time()
+        self.files: list[FileItem] = []
+        self.busy = False
+        self._loading = True
+        self._save_job: str | None = None
+        self.last_files_dir = str(Path.home())
+        self.last_folder_dir = str(Path.home())
+        self.output_var = tk.StringVar(value=str(Path.home() / "ffmpeg-output"))
+        self.mode_var = tk.StringVar(value="リサイズ")
+        self.preset_var = tk.StringVar(value="1280x720 (HD)")
+        self.width_var = tk.IntVar(value=1280)
+        self.height_var = tk.IntVar(value=720)
+        self.change_fps_var = tk.BooleanVar(value=False)
+        self.fps_var = tk.IntVar(value=30)
+        self.crf_var = tk.IntVar(value=23)
+        self.audio_fmt_var = tk.StringVar(value=AUDIO_FORMATS[0])
+        self.bitrate_var = tk.StringVar(value="192k")
+        self.model_var = tk.StringVar(value=DEFAULT_MODEL)
+        self.lang_var = tk.StringVar(value="ja")
+        self.progress_var = tk.DoubleVar(value=0.0)
+        self.status_var = tk.StringVar(value="ファイルを追加してください")
+        saved = _read_settings()
+        self._apply_settings(saved)
 
-        # ファイル固有の進捗バー
-        file_bar_container = progress_area.empty()
-        file_bar = file_bar_container.progress(0, text=f"[{item.name}] 開始...")
+        self._build()
+        self._on_mode_change()
+        if saved.get("geometry"):
+            try:
+                self.root.geometry(str(saved["geometry"]))
+            except tk.TclError:
+                pass
+        self._check_ffmpeg()
+        self._loading = False
+        self._bind_setting_traces()
+        self.root.protocol("WM_DELETE_WINDOW", self._on_close)
 
-        def progress_cb(ratio: float, msg: str) -> None:
-            file_bar.progress(ratio, text=f"[{item.name}] {msg}")
+    def _build(self) -> None:
+        pad = {"padx": 10, "pady": 6}
 
+        top = ttk.Frame(self.root)
+        top.pack(fill="x", **pad)
+        ttk.Label(top, text="処理モード").pack(side="left")
+        for label in ("リサイズ", "音声抽出", "文字起こし"):
+            ttk.Radiobutton(
+                top,
+                text=label,
+                value=label,
+                variable=self.mode_var,
+                command=self._on_mode_change,
+            ).pack(side="left", padx=8)
+
+        self.settings = ttk.LabelFrame(self.root, text="設定")
+        self.settings.pack(fill="x", **pad)
+        self.resize_frame = ttk.Frame(self.settings)
+        self.audio_frame = ttk.Frame(self.settings)
+        self.transcribe_frame = ttk.Frame(self.settings)
+
+        row = ttk.Frame(self.resize_frame)
+        row.pack(fill="x", padx=8, pady=4)
+        ttk.Label(row, text="プリセット").pack(side="left")
+        preset_box = ttk.Combobox(
+            row,
+            textvariable=self.preset_var,
+            values=list(PRESETS.keys()),
+            state="readonly",
+            width=22,
+        )
+        preset_box.pack(side="left", padx=8)
+        preset_box.bind("<<ComboboxSelected>>", lambda _e: self._apply_preset())
+        ttk.Label(row, text="幅").pack(side="left")
+        ttk.Spinbox(row, from_=2, to=7680, increment=2, textvariable=self.width_var, width=8).pack(
+            side="left", padx=4
+        )
+        ttk.Label(row, text="高さ").pack(side="left")
+        ttk.Spinbox(row, from_=2, to=4320, increment=2, textvariable=self.height_var, width=8).pack(
+            side="left", padx=4
+        )
+        row2 = ttk.Frame(self.resize_frame)
+        row2.pack(fill="x", padx=8, pady=4)
+        ttk.Checkbutton(row2, text="フレームレート変更", variable=self.change_fps_var).pack(side="left")
+        ttk.Spinbox(row2, from_=1, to=120, textvariable=self.fps_var, width=6).pack(side="left", padx=8)
+        ttk.Label(row2, text="CRF（低いほど高品質）").pack(side="left")
+        ttk.Spinbox(row2, from_=0, to=51, textvariable=self.crf_var, width=5).pack(side="left", padx=8)
+
+        arow = ttk.Frame(self.audio_frame)
+        arow.pack(fill="x", padx=8, pady=6)
+        ttk.Label(arow, text="形式").pack(side="left")
+        ttk.Combobox(
+            arow, textvariable=self.audio_fmt_var, values=AUDIO_FORMATS, state="readonly", width=8
+        ).pack(side="left", padx=8)
+        ttk.Label(arow, text="ビットレート").pack(side="left")
+        ttk.Combobox(
+            arow,
+            textvariable=self.bitrate_var,
+            values=["96k", "128k", "192k", "256k", "320k"],
+            state="readonly",
+            width=8,
+        ).pack(side="left", padx=8)
+
+        trow = ttk.Frame(self.transcribe_frame)
+        trow.pack(fill="x", padx=8, pady=6)
+        ttk.Label(trow, text="モデル").pack(side="left")
+        ttk.Combobox(
+            trow, textvariable=self.model_var, values=MODEL_SIZES, state="readonly", width=12
+        ).pack(side="left", padx=8)
+        ttk.Label(trow, text="言語（空欄で自動）").pack(side="left")
+        ttk.Entry(trow, textvariable=self.lang_var, width=8).pack(side="left", padx=8)
+
+        out = ttk.LabelFrame(self.root, text="出力先フォルダ")
+        out.pack(fill="x", **pad)
+        ttk.Entry(out, textvariable=self.output_var).pack(
+            side="left", fill="x", expand=True, padx=8, pady=6
+        )
+        ttk.Button(out, text="フォルダを選択", command=self._pick_output).pack(side="left", padx=4)
+        ttk.Button(out, text="フォルダを開く", command=self._open_output).pack(side="left", padx=4)
+
+        actions = ttk.Frame(self.root)
+        actions.pack(fill="x", **pad)
+        ttk.Button(actions, text="ファイルを追加", command=self._add_files).pack(side="left")
+        ttk.Button(actions, text="フォルダから追加", command=self._add_folder).pack(side="left", padx=6)
+        ttk.Button(actions, text="リストをクリア", command=self._clear_files).pack(side="left")
+        self.count_var = tk.StringVar(value="0 件")
+        ttk.Label(actions, textvariable=self.count_var).pack(side="right")
+
+        columns = ("no", "name", "size", "status", "message", "elapsed")
+        self.tree = ttk.Treeview(self.root, columns=columns, show="headings", height=12)
+        headings = {
+            "no": ("No.", 50),
+            "name": ("ファイル名", 320),
+            "size": ("サイズ", 80),
+            "status": ("状態", 80),
+            "message": ("メッセージ", 260),
+            "elapsed": ("処理時間", 80),
+        }
+        for key, (title, width) in headings.items():
+            self.tree.heading(key, text=title)
+            self.tree.column(key, width=width, anchor="w")
+        self.tree.pack(fill="both", expand=True, padx=10, pady=4)
+
+        run = ttk.Frame(self.root)
+        run.pack(fill="x", **pad)
+        self.start_btn = ttk.Button(run, text="処理開始", command=self._start)
+        self.start_btn.pack(side="left")
+        ttk.Button(run, text="出力先を開く", command=self._open_output).pack(side="left", padx=8)
+        ttk.Progressbar(run, variable=self.progress_var, maximum=100).pack(
+            side="left", fill="x", expand=True, padx=8
+        )
+
+        ttk.Label(self.root, textvariable=self.status_var).pack(anchor="w", padx=12)
+        self.log = tk.Text(self.root, height=8, wrap="word")
+        self.log.pack(fill="both", expand=False, padx=10, pady=(0, 10))
+        self.log.configure(state="disabled")
+
+    def _check_ffmpeg(self) -> None:
         try:
-            stem = Path(item.path).stem
-            if mode == "リサイズ":
-                out = str(Path(output_dir) / f"{stem}_resized.mp4")
-                resize_video(
-                    item.path, out,
-                    width=params["width"], height=params["height"],
-                    fps=params.get("fps"),
-                    crf=params.get("crf", 23),
-                    progress_cb=progress_cb,
-                )
-                item.message = Path(out).name
+            get_ffmpeg_path()
+        except RuntimeError as exc:
+            messagebox.showerror("VideoTool", str(exc))
+            self.status_var.set(str(exc))
 
-            elif mode == "音声抽出":
-                fmt = params["format"]
-                out = str(Path(output_dir) / f"{stem}.{fmt}")
-                extract_audio(
-                    item.path, out,
-                    format=fmt,
-                    bitrate=params.get("bitrate", "192k"),
-                    progress_cb=progress_cb,
-                )
-                item.message = Path(out).name
+    def _apply_settings(self, data: dict) -> None:
+        output = str(data.get("output_dir") or "").strip()
+        if output:
+            self.output_var.set(output)
+        mode = str(data.get("mode") or "")
+        if mode in ("リサイズ", "音声抽出", "文字起こし"):
+            self.mode_var.set(mode)
+        preset = str(data.get("preset") or "")
+        if preset in PRESETS:
+            self.preset_var.set(preset)
+        if "width" in data:
+            self.width_var.set(int(data["width"]))
+        if "height" in data:
+            self.height_var.set(int(data["height"]))
+        if "change_fps" in data:
+            self.change_fps_var.set(bool(data["change_fps"]))
+        if "fps" in data:
+            self.fps_var.set(int(data["fps"]))
+        if "crf" in data:
+            self.crf_var.set(int(data["crf"]))
+        audio_fmt = str(data.get("audio_fmt") or "")
+        if audio_fmt in AUDIO_FORMATS:
+            self.audio_fmt_var.set(audio_fmt)
+        bitrate = str(data.get("bitrate") or "")
+        if bitrate:
+            self.bitrate_var.set(bitrate)
+        model = str(data.get("model") or "")
+        if model in MODEL_SIZES:
+            self.model_var.set(model)
+        if "language" in data:
+            self.lang_var.set(str(data.get("language") or ""))
+        files_dir = str(data.get("last_files_dir") or "").strip()
+        if files_dir and Path(files_dir).is_dir():
+            self.last_files_dir = files_dir
+        folder_dir = str(data.get("last_folder_dir") or "").strip()
+        if folder_dir and Path(folder_dir).is_dir():
+            self.last_folder_dir = folder_dir
 
-            elif mode == "文字起こし":
-                out = str(Path(output_dir) / f"{stem}.txt")
-                transcribe(
-                    item.path, out,
-                    model_size=params["model"],
-                    language=params.get("language") or None,
-                    progress_cb=progress_cb,
-                )
-                item.message = Path(out).name
+    def _collect_settings(self) -> dict:
+        return {
+            "output_dir": self.output_var.get().strip(),
+            "mode": self.mode_var.get(),
+            "preset": self.preset_var.get(),
+            "width": int(self.width_var.get()),
+            "height": int(self.height_var.get()),
+            "change_fps": bool(self.change_fps_var.get()),
+            "fps": int(self.fps_var.get()),
+            "crf": int(self.crf_var.get()),
+            "audio_fmt": self.audio_fmt_var.get(),
+            "bitrate": self.bitrate_var.get(),
+            "model": self.model_var.get(),
+            "language": self.lang_var.get(),
+            "last_files_dir": self.last_files_dir,
+            "last_folder_dir": self.last_folder_dir,
+            "geometry": self.root.geometry(),
+        }
 
-            item.status = STATUS_DONE
-            item.elapsed = time.time() - start
-            _log(f"[完了] {item.name}  →  {item.message}  ({_format_elapsed(item.elapsed)})", log_area)
+    def _save_settings(self) -> None:
+        if self._loading:
+            return
+        try:
+            _write_settings(self._collect_settings())
+        except (OSError, tk.TclError, ValueError):
+            pass
 
-        except Exception as e:
-            item.status = STATUS_ERROR
-            item.elapsed = time.time() - start
-            item.message = str(e)[:60]
-            _log(f"[エラー] {item.name}: {e}", log_area)
+    def _schedule_save(self, *_args) -> None:
+        if self._loading:
+            return
+        if self._save_job is not None:
+            self.root.after_cancel(self._save_job)
+        self._save_job = self.root.after(250, self._save_settings)
 
-        finally:
-            if item.temp and Path(item.path).exists():
-                os.unlink(item.path)
+    def _bind_setting_traces(self) -> None:
+        for var in (
+            self.output_var,
+            self.mode_var,
+            self.preset_var,
+            self.width_var,
+            self.height_var,
+            self.change_fps_var,
+            self.fps_var,
+            self.crf_var,
+            self.audio_fmt_var,
+            self.bitrate_var,
+            self.model_var,
+            self.lang_var,
+        ):
+            var.trace_add("write", self._schedule_save)
 
-        file_bar_container.empty()
+    def _on_close(self) -> None:
+        if self._save_job is not None:
+            self.root.after_cancel(self._save_job)
+            self._save_job = None
+        self._save_settings()
+        self.root.destroy()
 
-        # 全体進捗更新
-        done_count = sum(1 for x in st.session_state.file_list if x.status in (STATUS_DONE, STATUS_ERROR))
-        overall_bar.progress(done_count / total, text=f"{done_count} / {total} 完了")
-
-        # 行表示を更新
-        key = f"row_{idx}"
-        if key in status_placeholders:
-            with status_placeholders[key].container():
-                cols = st.columns([0.4, 3.5, 1.2, 1.8, 1.5, 1.2])
-                cols[0].write(str(idx + 1))
-                cols[1].write(item.name)
-                cols[2].write(_format_size(item.size_mb))
-                cols[3].write(item.status)
-                cols[4].write(item.message[:30] if item.message else "")
-                cols[5].write(_format_elapsed(item.elapsed))
-
-    overall_bar.progress(1.0, text="全ファイル処理完了")
-    st.session_state.processing = False
-
-
-def _log(msg: str, log_area) -> None:
-    ts = time.strftime("%H:%M:%S")
-    st.session_state.logs.append(f"{ts}  {msg}")
-    st.session_state.log_seq = st.session_state.get("log_seq", 0) + 1
-    log_area.text_area(
-        "処理ログ",
-        value="\n".join(st.session_state.logs[-100:]),
-        height=180,
-        key=f"log_live_{st.session_state.log_seq}",
-    )
-
-
-# ─────────────────────────────────────────────
-# サイドバー：設定
-# ─────────────────────────────────────────────
-
-def _sidebar() -> tuple[str, str, dict]:
-    with st.sidebar:
-        st.header("設定")
-
-        mode = st.radio(
-            "処理モード",
-            ["リサイズ", "音声抽出", "文字起こし"],
-            index=0,
-        )
-
-        st.divider()
-        params: dict = {}
-
+    def _on_mode_change(self) -> None:
+        for frame in (self.resize_frame, self.audio_frame, self.transcribe_frame):
+            frame.pack_forget()
+        mode = self.mode_var.get()
         if mode == "リサイズ":
-            st.subheader("リサイズ設定")
-            preset = st.selectbox(
-                "プリセット",
-                ["カスタム", "1920x1080 (Full HD)", "1280x720 (HD)", "854x480 (480p)", "640x360 (360p)"],
-            )
-            preset_map = {
-                "1920x1080 (Full HD)": (1920, 1080),
-                "1280x720 (HD)": (1280, 720),
-                "854x480 (480p)": (854, 480),
-                "640x360 (360p)": (640, 360),
-            }
-            if preset == "カスタム":
-                col1, col2 = st.columns(2)
-                params["width"] = col1.number_input("幅 (px)", value=1280, step=2, min_value=2)
-                params["height"] = col2.number_input("高さ (px)", value=720, step=2, min_value=2)
-                st.caption("アスペクト比を維持する場合、幅か高さに -1 を指定してください")
-            else:
-                params["width"], params["height"] = preset_map[preset]
-                st.write(f"→ {params['width']} × {params['height']}")
-
-            change_fps = st.checkbox("フレームレート変更")
-            params["fps"] = st.number_input("FPS", value=30, min_value=1) if change_fps else None
-            params["crf"] = st.slider("品質 CRF (低=高品質)", 0, 51, 23)
-
+            self.resize_frame.pack(fill="x")
         elif mode == "音声抽出":
-            st.subheader("音声抽出設定")
-            params["format"] = st.selectbox("出力形式", AUDIO_FORMATS, index=0)
-            params["bitrate"] = st.selectbox("ビットレート", ["96k", "128k", "192k", "256k", "320k"], index=2)
+            self.audio_frame.pack(fill="x")
+        else:
+            self.transcribe_frame.pack(fill="x")
 
-        elif mode == "文字起こし":
-            st.subheader("文字起こし設定")
-            params["model"] = st.selectbox("Whisper モデル", MODEL_SIZES, index=MODEL_SIZES.index(DEFAULT_MODEL))
-            st.caption(
-                "tiny=最速/低精度　base=バランス　small/medium=高精度　large=最高精度（要GPU推奨）"
-            )
-            params["language"] = st.text_input("言語コード（空白=自動）", value="ja", max_chars=10)
+    def _apply_preset(self) -> None:
+        size = PRESETS.get(self.preset_var.get())
+        if size:
+            self.width_var.set(size[0])
+            self.height_var.set(size[1])
 
-        st.divider()
-        st.text_input(
-            "出力先フォルダ",
-            key="output_dir",
-            help="処理済みファイルを保存するフォルダ。選択ボタンでダイアログから指定できます",
+    def _pick_output(self) -> None:
+        current = self.output_var.get().strip()
+        initial = current if current and Path(current).is_dir() else str(Path.home())
+        picked = filedialog.askdirectory(initialdir=initial, title="出力先フォルダ")
+        if picked:
+            self.output_var.set(picked)
+            self._save_settings()
+
+    def _open_output(self) -> None:
+        path = self.output_var.get().strip()
+        if not path:
+            messagebox.showwarning("VideoTool", "出力先フォルダを指定してください")
+            return
+        try:
+            open_in_file_manager(path)
+        except OSError as exc:
+            messagebox.showerror("VideoTool", f"フォルダを開けませんでした:\n{exc}")
+
+    def _add_files(self) -> None:
+        patterns = " ".join(f"*{ext}" for ext in sorted(SUPPORTED_VIDEO_EXTS))
+        paths = filedialog.askopenfilenames(
+            title="動画ファイルを追加",
+            initialdir=self.last_files_dir,
+            filetypes=[("動画", patterns), ("すべてのファイル", "*.*")],
         )
-        col_pick, col_open = st.columns(2)
-        if col_pick.button("フォルダを選択", key="btn_pick_output", use_container_width=True):
+        if paths:
+            self.last_files_dir = str(Path(paths[0]).parent)
+            self._save_settings()
+        self._append_paths(paths)
+
+    def _add_folder(self) -> None:
+        folder = filedialog.askdirectory(
+            title="フォルダから動画を追加",
+            initialdir=self.last_folder_dir,
+        )
+        if not folder:
+            return
+        self.last_folder_dir = folder
+        self._save_settings()
+        self._append_items(_scan_folder(folder), empty_msg="このフォルダに対応動画がありません")
+
+    def _append_paths(self, paths: tuple[str, ...] | list[str]) -> None:
+        items: list[FileItem] = []
+        for raw in paths:
+            p = Path(raw)
+            if not p.is_file() or p.suffix.lower() not in SUPPORTED_VIDEO_EXTS:
+                continue
+            items.append(FileItem(path=str(p), name=p.name, size_mb=p.stat().st_size / 1024 / 1024))
+        self._append_items(items, empty_msg="追加できる動画がありません")
+
+    def _append_items(self, items: list[FileItem], empty_msg: str) -> None:
+        existing = {f.path for f in self.files}
+        added = 0
+        for item in items:
+            if item.path in existing:
+                continue
+            self.files.append(item)
+            added += 1
+        self._refresh_table()
+        if added:
+            self._log(f"{added} 件追加しました")
+            self.status_var.set(f"{added} 件追加しました")
+        else:
+            self.status_var.set(empty_msg)
+
+    def _clear_files(self) -> None:
+        if self.busy:
+            return
+        self.files.clear()
+        self._refresh_table()
+        self.status_var.set("リストをクリアしました")
+
+    def _refresh_table(self) -> None:
+        for row in self.tree.get_children():
+            self.tree.delete(row)
+        for i, item in enumerate(self.files, start=1):
+            self.tree.insert(
+                "",
+                "end",
+                iid=str(i - 1),
+                values=(
+                    i,
+                    item.name,
+                    _format_size(item.size_mb),
+                    item.status,
+                    item.message[:80],
+                    _format_elapsed(item.elapsed),
+                ),
+            )
+        self.count_var.set(f"{len(self.files)} 件")
+
+    def _log(self, msg: str) -> None:
+        ts = time.strftime("%H:%M:%S")
+        self.log.configure(state="normal")
+        self.log.insert("end", f"{ts}  {msg}\n")
+        self.log.see("end")
+        self.log.configure(state="disabled")
+
+    def _params(self) -> dict:
+        mode = self.mode_var.get()
+        if mode == "リサイズ":
+            return {
+                "width": int(self.width_var.get()),
+                "height": int(self.height_var.get()),
+                "fps": int(self.fps_var.get()) if self.change_fps_var.get() else None,
+                "crf": int(self.crf_var.get()),
+            }
+        if mode == "音声抽出":
+            return {"format": self.audio_fmt_var.get(), "bitrate": self.bitrate_var.get()}
+        return {"model": self.model_var.get(), "language": self.lang_var.get().strip()}
+
+    def _start(self) -> None:
+        if self.busy:
+            return
+        retry = 0
+        for item in self.files:
+            if item.status == STATUS_ERROR:
+                item.status = STATUS_PENDING
+                item.message = ""
+                item.elapsed = 0.0
+                retry += 1
+        pending = [f for f in self.files if f.status == STATUS_PENDING]
+        if not pending:
+            messagebox.showinfo("VideoTool", "処理待ちのファイルがありません")
+            return
+        if retry:
+            self._refresh_table()
+            self._log(f"失敗した {retry} 件を再実行します")
+        output_dir = self.output_var.get().strip()
+        if not output_dir:
+            messagebox.showwarning("VideoTool", "出力先フォルダを指定してください")
+            return
+        try:
+            get_ffmpeg_path()
+        except RuntimeError as exc:
+            messagebox.showerror("VideoTool", str(exc))
+            return
+        self.busy = True
+        self.start_btn.configure(state="disabled")
+        self.progress_var.set(0)
+        self.status_var.set("処理を開始します")
+        self._save_settings()
+        mode = self.mode_var.get()
+        params = self._params()
+        threading.Thread(
+            target=self._run_batch,
+            args=(mode, output_dir, params, pending),
+            daemon=True,
+        ).start()
+
+    def _run_batch(
+        self,
+        mode: str,
+        output_dir: str,
+        params: dict,
+        pending: list[FileItem],
+    ) -> None:
+        Path(output_dir).mkdir(parents=True, exist_ok=True)
+        total = len(pending)
+
+        def ui(fn) -> None:
+            self.root.after(0, fn)
+
+        for idx, item in enumerate(pending):
+            item.status = STATUS_PROCESSING
+            item.message = "処理中..."
+            ui(self._refresh_table)
+            start = time.time()
+
+            def progress_cb(ratio: float, msg: str, current=item) -> None:
+                overall = (idx + ratio) / total * 100
+                ui(lambda r=ratio, m=msg, o=overall, c=current: self._on_progress(c, r, m, o))
+
             try:
-                picked = _pick_directory(st.session_state.output_dir)
-            except RuntimeError as exc:
-                st.error(f"フォルダを選択できませんでした: {exc}")
-            else:
-                if picked:
-                    st.session_state.output_dir_pick = picked
-                    st.rerun()
-        if col_open.button("フォルダを開く", key="btn_open_output", use_container_width=True):
-            try:
-                _open_in_file_manager(st.session_state.output_dir)
-            except OSError as exc:
-                st.error(f"フォルダを開けませんでした: {exc}")
-        output_dir = st.session_state.output_dir
-        st.caption(f"📁 {output_dir}")
+                stem = Path(item.path).stem
+                if mode == "リサイズ":
+                    out = str(Path(output_dir) / f"{stem}_resized.mp4")
+                    resize_video(
+                        item.path,
+                        out,
+                        width=params["width"],
+                        height=params["height"],
+                        fps=params.get("fps"),
+                        crf=params.get("crf", 23),
+                        progress_cb=progress_cb,
+                    )
+                    item.message = Path(out).name
+                elif mode == "音声抽出":
+                    fmt = params["format"]
+                    out = str(Path(output_dir) / f"{stem}.{fmt}")
+                    extract_audio(
+                        item.path,
+                        out,
+                        format=fmt,
+                        bitrate=params.get("bitrate", "192k"),
+                        progress_cb=progress_cb,
+                    )
+                    item.message = Path(out).name
+                else:
+                    out = str(Path(output_dir) / f"{stem}.txt")
+                    transcribe(
+                        item.path,
+                        out,
+                        model_size=params["model"],
+                        language=params.get("language") or None,
+                        progress_cb=progress_cb,
+                    )
+                    item.message = Path(out).name
+                item.status = STATUS_DONE
+                item.elapsed = time.time() - start
+                ui(lambda n=item.name, m=item.message, e=item.elapsed: self._log(
+                    f"[完了] {n} → {m} ({_format_elapsed(e)})"
+                ))
+            except Exception as exc:
+                item.status = STATUS_ERROR
+                item.elapsed = time.time() - start
+                item.message = str(exc)[:80]
+                ui(lambda n=item.name, e=exc: self._log(f"[エラー] {n}: {e}"))
+            ui(self._refresh_table)
 
-    return mode, output_dir, params
+        def done() -> None:
+            self.busy = False
+            self.start_btn.configure(state="normal")
+            self.progress_var.set(100)
+            self.status_var.set("処理が完了しました")
+            self._log("全ファイルの処理が完了しました")
 
+        ui(done)
 
-# ─────────────────────────────────────────────
-# メイン
-# ─────────────────────────────────────────────
+    def _on_progress(self, item: FileItem, ratio: float, msg: str, overall: float) -> None:
+        item.message = msg
+        self.progress_var.set(overall)
+        self.status_var.set(f"{item.name}: {msg}")
+        self._refresh_table()
+
 
 def main() -> None:
-    st.set_page_config(page_title="動画処理ツール", page_icon="🎬", layout="wide")
-    _init_state()
-
-    # ffmpeg 確認
-    try:
-        ffmpeg_path = get_ffmpeg_path()
-        ffmpeg_ok = True
-    except RuntimeError as e:
-        ffmpeg_ok = False
-        ffmpeg_err = str(e)
-
-    st.title("🎬 動画処理ツール")
-    if not ffmpeg_ok:
-        st.error(f"ffmpeg が見つかりません: {ffmpeg_err}")
-        st.info("インストーラーから再インストールするか、開発時は `python tools/fetch_ffmpeg.py` を実行してください。")
-        st.stop()
-
-    mode, output_dir, params = _sidebar()
-
-    # ────────────────────────────────
-    # ファイル追加エリア
-    # ────────────────────────────────
-    st.subheader("ファイル追加")
-    tab_dd, tab_path, tab_folder = st.tabs(["ドラッグ＆ドロップ", "パス入力", "フォルダスキャン"])
-
-    with tab_dd:
-        st.caption("ファイルをここにドラッグ＆ドロップ（複数可）")
-        uploaded = st.file_uploader(
-            "動画ファイル",
-            type=list(ext.lstrip(".") for ext in SUPPORTED_VIDEO_EXTS),
-            accept_multiple_files=True,
-            label_visibility="collapsed",
-        )
-        if uploaded and st.button("アップロードファイルをリストに追加", key="btn_add_upload"):
-            added = 0
-            existing_paths = {f.path for f in st.session_state.file_list}
-            for uf in uploaded:
-                tmp = tempfile.NamedTemporaryFile(
-                    suffix=Path(uf.name).suffix, delete=False
-                )
-                tmp.write(uf.read())
-                tmp.close()
-                if tmp.name not in existing_paths:
-                    st.session_state.file_list.append(
-                        FileItem(
-                            path=tmp.name,
-                            name=uf.name,
-                            size_mb=uf.size / 1024 / 1024,
-                            temp=True,
-                        )
-                    )
-                    added += 1
-            if added:
-                st.success(f"{added} 件追加しました")
-                st.rerun()
-
-    with tab_path:
-        st.caption("ファイルパスを1行ずつ入力（複数可）")
-        path_input = st.text_area(
-            "ファイルパス",
-            placeholder="/home/user/videos/movie.mp4\n/home/user/videos/lecture.mkv",
-            height=120,
-            label_visibility="collapsed",
-        )
-        if st.button("パスをリストに追加", key="btn_add_path"):
-            added = 0
-            existing_paths = {f.path for f in st.session_state.file_list}
-            for line in path_input.splitlines():
-                p = line.strip()
-                if not p:
-                    continue
-                fp = Path(p)
-                if not fp.exists():
-                    st.warning(f"見つかりません: {p}")
-                    continue
-                if fp.suffix.lower() not in SUPPORTED_VIDEO_EXTS:
-                    st.warning(f"非対応形式: {p}")
-                    continue
-                if p not in existing_paths:
-                    st.session_state.file_list.append(
-                        FileItem(
-                            path=p,
-                            name=fp.name,
-                            size_mb=fp.stat().st_size / 1024 / 1024,
-                        )
-                    )
-                    added += 1
-            if added:
-                st.success(f"{added} 件追加しました")
-                st.rerun()
-
-    with tab_folder:
-        st.caption("フォルダを指定すると対応動画を全件スキャンします")
-        folder_input = st.text_input(
-            "フォルダパス",
-            placeholder="/home/user/videos",
-            label_visibility="collapsed",
-        )
-        if st.button("フォルダをスキャン", key="btn_scan"):
-            if not folder_input or not Path(folder_input).is_dir():
-                st.error("有効なフォルダパスを入力してください")
-            else:
-                scanned = _scan_folder(folder_input)
-                existing_paths = {f.path for f in st.session_state.file_list}
-                added = 0
-                for item in scanned:
-                    if item.path not in existing_paths:
-                        st.session_state.file_list.append(item)
-                        added += 1
-                if added:
-                    st.success(f"{added} 件追加しました")
-                    st.rerun()
-                else:
-                    st.info("追加する動画ファイルが見つかりませんでした")
-
-    # ────────────────────────────────
-    # ファイルリスト
-    # ────────────────────────────────
-    st.divider()
-    col_hdr, col_clear = st.columns([4, 1])
-    col_hdr.subheader(f"処理ファイルリスト　({len(st.session_state.file_list)} 件)")
-    if col_clear.button("リストクリア", type="secondary"):
-        for item in st.session_state.file_list:
-            if item.temp and Path(item.path).exists():
-                os.unlink(item.path)
-        st.session_state.file_list.clear()
-        st.session_state.logs.clear()
-        st.rerun()
-
-    status_placeholders: dict = {}
-    if st.session_state.file_list:
-        _render_file_table(status_placeholders)
-    else:
-        st.info("ファイルが追加されていません。上のエリアから追加してください。")
-
-    # ────────────────────────────────
-    # 処理実行ボタン
-    # ────────────────────────────────
-    st.divider()
-    pending_count = sum(
-        1 for f in st.session_state.file_list if f.status == STATUS_PENDING
-    )
-    col_btn, col_open_out, col_info = st.columns([2, 1.4, 4])
-    start_btn = col_btn.button(
-        f"▶ 処理開始　({pending_count} 件)",
-        type="primary",
-        disabled=(pending_count == 0 or st.session_state.processing),
-    )
-    if col_open_out.button("出力先を開く", key="btn_open_output_main", use_container_width=True):
+    _ensure_home()
+    if sys.platform == "win32":
         try:
-            _open_in_file_manager(output_dir)
-        except OSError as exc:
-            st.error(f"フォルダを開けませんでした: {exc}")
-    col_info.caption(f"モード: **{mode}**　出力先: `{output_dir}`")
+            from ctypes import windll
 
-    progress_area = st.empty()
-    log_area = st.empty()
-
-    if st.session_state.logs:
-        log_area.text_area(
-            "処理ログ",
-            value="\n".join(st.session_state.logs[-100:]),
-            height=180,
-            key="log_static",
-        )
-
-    if start_btn and not st.session_state.processing:
-        st.session_state.processing = True
-        _process_all(mode, output_dir, params, status_placeholders, progress_area, log_area)
+            windll.shcore.SetProcessDpiAwareness(1)
+        except Exception:
+            pass
+    root = tk.Tk()
+    root.lift()
+    root.attributes("-topmost", True)
+    root.after(400, lambda: root.attributes("-topmost", False))
+    VideoToolApp(root)
+    root.mainloop()
 
 
 if __name__ == "__main__":

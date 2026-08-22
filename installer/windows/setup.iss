@@ -19,7 +19,7 @@ OutputBaseFilename=VideoTool-Setup-x64
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
-UninstallDisplayIcon={app}\runtime\pythonw.exe
+UninstallDisplayIcon={app}\VideoTool.exe
 SetupLogging=yes
 CloseApplications=yes
 ArchitecturesAllowed=x64compatible
@@ -34,8 +34,8 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Source: "{#PayloadDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\runtime\pythonw.exe"; Parameters: """{app}\tools\launcher.py"""; WorkingDir: "{app}"; Comment: "動画処理ツール"
-Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\runtime\pythonw.exe"; Parameters: """{app}\tools\launcher.py"""; WorkingDir: "{app}"; Tasks: desktopicon
+Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\VideoTool.exe"; WorkingDir: "{app}"; Comment: "動画処理ツール"
+Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\VideoTool.exe"; WorkingDir: "{app}"; Tasks: desktopicon
 Name: "{autoprograms}\{#MyAppName} (ffmpeg 再取得)"; Filename: "{app}\runtime\python.exe"; Parameters: """{app}\tools\fetch_ffmpeg.py"" --dest ""{app}"""; WorkingDir: "{app}"
 
 [Tasks]

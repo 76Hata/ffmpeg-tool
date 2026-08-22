@@ -7,6 +7,10 @@ Set-Location $Root
 $Version = (Get-Content -Path (Join-Path $Root "VERSION") -Raw).Trim()
 $Iss = Join-Path $PSScriptRoot "setup.iss"
 
+Write-Host "VideoTool.exe を組み立てています..."
+powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Root "tools\build_videotool_exe.ps1")
+if ($LASTEXITCODE -ne 0) { throw "VideoTool.exe のビルドに失敗しました" }
+
 Write-Host "ペイロードを組み立てています..."
 python (Join-Path $Root "installer\prepare_payload.py") --target windows-amd64 --out (Join-Path $Root "installer\payload")
 if ($LASTEXITCODE -ne 0) { throw "prepare_payload.py が失敗しました" }

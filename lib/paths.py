@@ -27,3 +27,12 @@ def get_install_home() -> Path:
 
 def get_bin_dir() -> Path:
     return get_install_home() / "bin"
+
+
+def get_settings_path() -> Path:
+    """ユーザー設定。インストール先ではなく AppData に置く。"""
+    if sys.platform == "win32":
+        base = Path(os.environ.get("APPDATA") or (Path.home() / "AppData" / "Roaming"))
+    else:
+        base = Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config"))
+    return base / "VideoTool" / "settings.json"

@@ -15,18 +15,37 @@ DEFAULT_MODEL = "base"
 
 
 def _extract_audio_for_whisper(video_path: str) -> str:
-    """動画から16kHz mono WAVに変換して一時ファイルに保存する。"""
+    """動画から16kHz mono WAVに変換して一時ファイルに保存する。音声データはファイルへ直接書き、Python には載せない。"""
     tmp = tempfile.NamedTemporaryFile(suffix=".wav", delete=False)
     tmp.close()
     cmd = [
-        get_ffmpeg_path(), "-y", "-i", video_path,
+        get_ffmpeg_path(), "-y", "-nostdin", "-i", video_path,
         "-vn", "-ar", "16000", "-ac", "1",
         "-c:a", "pcm_s16le",
         tmp.name,
     ]
-    result = subprocess.run(cmd, capture_output=True, timeout=3600)
-    if result.returncode != 0:
-        raise RuntimeError(f"音声変換失敗: {result.stderr.decode()}")
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+    process = subprocess.Popen(
+        cmd,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        creationflags=flags,
+    )
+    assert process.stderr is not None
+    err_tail: list[str] = []
+    for line in process.stderr:
+        line = line.rstrip()
+        if line:
+            err_tail.append(line)
+            if len(err_tail) > 20:
+                err_tail.pop(0)
+    process.wait()
+    if process.returncode != 0:
+        raise RuntimeError("音声変換失敗: " + "\n".join(err_tail[-8:]))
     return tmp.name
 
 

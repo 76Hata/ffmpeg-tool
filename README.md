@@ -1,12 +1,18 @@
 # ffmpeg-tool
 
-ローカルで動く動画処理ツールです。リサイズ、音声抽出、文字起こし（faster-whisper）ができます。UI は Streamlit です。
+ローカルで動く動画処理ツールです。リサイズ、音声抽出、文字起こし（faster-whisper）ができます。画面は Windows のデスクトップウィンドウです。ブラウザもポートも黒いコンソールも使いません。
 
-ffmpeg は配布物に含めません。Windows インストーラーの最後、または開発時の `start.bat` で取得します。
+ffmpeg は配布物に含めません。初回起動時、または Windows インストーラーの最後に取得します。
+
+## 起動（インストーラー不要）
+
+`C:\01_Develop\project\ffmpeg-tool\VideoTool.exe` をダブルクリックしてください。
+
+修正の確認も同じです。ソースを直したら、もう一度 exe をダブルクリックするだけです。アンインストールも GitHub も不要です。Python 3.10 以降が必要です。
 
 ## Windows インストーラー
 
-GitHub Releases の `VideoTool-Setup-x64.exe` を実行してください。インストール先は `%LocalAppData%\VideoTool` です。インストール中にネットワークが必要です。
+GitHub Releases の `VideoTool-Setup-x64.exe` は、同じ画面をスタートメニューから開くためのものです。確認のたびに入れる必要はありません。
 
 自分で作る場合:
 
@@ -15,16 +21,6 @@ powershell -ExecutionPolicy Bypass -File installer\windows\build.ps1
 ```
 
 Inno Setup 6 が必要です。成果物は `dist\VideoTool-Setup-x64.exe` です。
-
-## 開発起動
-
-Python 3.10 以降が必要です。
-
-```bat
-start.bat
-```
-
-初回は依存パッケージと ffmpeg を取得します。
 
 ## リポジトリ運用
 

@@ -31,6 +31,25 @@ def _candidate(name: str) -> Optional[str]:
     return shutil.which(name)
 
 
+def _run_capture(cmd: list[str], timeout: float = 60.0) -> subprocess.CompletedProcess:
+    flags = 0
+    if platform.system() == "Windows":
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    return subprocess.run(
+        cmd,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        timeout=timeout,
+        creationflags=flags,
+    )
+
+
+def _decode_output(data: bytes | None) -> str:
+    if not data:
+        return ""
+    return data.decode("utf-8", errors="replace")
+
+
 def get_ffmpeg_path() -> str:
     path = _candidate("ffmpeg")
     if path:
@@ -47,9 +66,9 @@ def get_ffprobe_path() -> Optional[str]:
 
 def _duration_via_ffmpeg(input_path: str) -> float:
     """ffmpeg -i のstderrから Duration: HH:MM:SS.ff を抽出する。"""
-    cmd = [get_ffmpeg_path(), "-hide_banner", "-i", input_path]
-    result = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
-    text = (result.stderr or "") + "\n" + (result.stdout or "")
+    cmd = [get_ffmpeg_path(), "-hide_banner", "-nostdin", "-i", input_path]
+    result = _run_capture(cmd)
+    text = _decode_output(result.stderr) + "\n" + _decode_output(result.stdout)
     m = _DURATION_RE.search(text)
     if not m:
         return 0.0
@@ -68,12 +87,24 @@ def probe_video(input_path: str) -> dict:
         import json
 
         cmd = [
-            ffprobe, "-v", "quiet", "-print_format", "json",
-            "-show_streams", "-show_format", input_path,
+            ffprobe,
+            "-v",
+            "error",
+            "-print_format",
+            "json",
+            "-show_streams",
+            "-show_format",
+            input_path,
         ]
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
-        if result.returncode == 0:
-            return json.loads(result.stdout)
+        result = _run_capture(cmd)
+        raw = _decode_output(result.stdout).strip()
+        if result.returncode == 0 and raw:
+            try:
+                parsed = json.loads(raw)
+                if isinstance(parsed, dict):
+                    return parsed
+            except json.JSONDecodeError:
+                pass
 
     duration = _duration_via_ffmpeg(input_path)
     return {"format": {"duration": str(duration)}, "streams": []}

@@ -4,6 +4,7 @@ ffmpeg の標準エラーをパースして進捗コールバックを発火す�
 """
 import re
 import subprocess
+import sys
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -32,11 +33,27 @@ def _run_ffmpeg(
     """
     # out_time=HH:MM:SS.ffffff 形式（-progress pipe:2 の出力）
     time_pattern = re.compile(r"^out_time=(\d+):(\d+):(\d+)\.(\d+)")
+    popen_kwargs: dict = {}
+    if sys.platform == "win32":
+        popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     process = subprocess.Popen(
-        cmd, stderr=subprocess.PIPE, stdout=subprocess.DEVNULL, text=True
+        cmd,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        **popen_kwargs,
     )
+    assert process.stderr is not None
+    err_tail: list[str] = []
     for line in process.stderr:
         line = line.rstrip()
+        if line:
+            err_tail.append(line)
+            if len(err_tail) > 40:
+                err_tail.pop(0)
         m = time_pattern.match(line)
         if m and total_seconds > 0 and progress_cb:
             h = int(m.group(1))
@@ -49,7 +66,11 @@ def _run_ffmpeg(
 
     process.wait()
     if process.returncode != 0:
-        raise RuntimeError(f"ffmpeg が終了コード {process.returncode} で失敗しました")
+        detail = "\n".join(err_tail[-8:])
+        raise RuntimeError(
+            f"ffmpeg が終了コード {process.returncode} で失敗しました"
+            + (f"\n{detail}" if detail else "")
+        )
     if progress_cb:
         progress_cb(1.0, "完了")
 
@@ -81,7 +102,7 @@ def resize_video(
 
     vf = f"scale={width}:{height}"
     cmd = [
-        get_ffmpeg_path(), "-y", "-i", input_path,
+        get_ffmpeg_path(), "-y", "-nostdin", "-i", input_path,
         "-vf", vf,
         "-c:v", "libx264", "-crf", str(crf),
         "-c:a", "copy",
@@ -107,7 +128,7 @@ def extract_audio(
     total = _parse_duration(info)
 
     cmd = [
-        get_ffmpeg_path(), "-y", "-i", input_path,
+        get_ffmpeg_path(), "-y", "-nostdin", "-i", input_path,
         "-vn",
         "-c:a", _audio_codec(format),
         "-b:a", bitrate,
