@@ -39,7 +39,10 @@ if ($LASTEXITCODE -ne 0) {
 
 $glUser = (glab api user | ConvertFrom-Json).username
 if (-not $glUser) { Write-Error 'Could not resolve GitLab username' }
-git remote remove gitlab 2>$null
+git remote get-url gitlab 2>$null | Out-Null
+if ($LASTEXITCODE -eq 0) {
+  git remote remove gitlab
+}
 git remote add gitlab "https://gitlab.com/$glUser/$RepoName.git"
 
 Write-Host '== Push public main → github =='
