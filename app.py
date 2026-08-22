@@ -2,11 +2,12 @@
 ffmpeg 動画処理ツール — Streamlit UI
 """
 import os
+import subprocess
+import sys
 import tempfile
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
 
 import streamlit as st
 
@@ -70,6 +71,45 @@ def _format_elapsed(sec: float) -> str:
     return f"{int(sec // 60)}m {sec % 60:.0f}s"
 
 
+def _pick_directory(initial: str) -> str:
+    """ネイティブのフォルダ選択ダイアログを出す。キャンセル時は空文字。"""
+    start = initial if initial and Path(initial).is_dir() else str(Path.home())
+    script = (
+        "import sys\n"
+        "import tkinter as tk\n"
+        "from tkinter import filedialog\n"
+        "root = tk.Tk()\n"
+        "root.withdraw()\n"
+        "root.attributes('-topmost', True)\n"
+        "path = filedialog.askdirectory(initialdir=sys.argv[1])\n"
+        "print(path, end='')\n"
+    )
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    completed = subprocess.run(
+        [sys.executable, "-c", script, start],
+        capture_output=True,
+        text=True,
+        timeout=600,
+        creationflags=flags,
+    )
+    if completed.returncode != 0:
+        err = (completed.stderr or completed.stdout or "フォルダ選択ダイアログを開けませんでした").strip()
+        raise RuntimeError(err)
+    return completed.stdout.strip()
+
+
+def _open_in_file_manager(path: str) -> None:
+    folder = Path(path).expanduser()
+    folder.mkdir(parents=True, exist_ok=True)
+    target = str(folder.resolve())
+    if sys.platform == "win32":
+        os.startfile(target)
+    elif sys.platform == "darwin":
+        subprocess.run(["open", target], check=False)
+    else:
+        subprocess.run(["xdg-open", target], check=False)
+
+
 # ─────────────────────────────────────────────
 # セッション初期化
 # ─────────────────────────────────────────────
@@ -83,6 +123,10 @@ def _init_state() -> None:
         st.session_state.processing = False
     if "log_seq" not in st.session_state:
         st.session_state.log_seq = 0
+    if "output_dir_pick" in st.session_state:
+        st.session_state.output_dir = st.session_state.pop("output_dir_pick")
+    if "output_dir" not in st.session_state:
+        st.session_state.output_dir = str(Path.home() / "ffmpeg-output")
 
 
 # ─────────────────────────────────────────────
@@ -283,11 +327,27 @@ def _sidebar() -> tuple[str, str, dict]:
             params["language"] = st.text_input("言語コード（空白=自動）", value="ja", max_chars=10)
 
         st.divider()
-        output_dir = st.text_input(
+        st.text_input(
             "出力先フォルダ",
-            value=str(Path.home() / "ffmpeg-output"),
-            help="処理済みファイルを保存するフォルダパスを入力してください",
+            key="output_dir",
+            help="処理済みファイルを保存するフォルダ。選択ボタンでダイアログから指定できます",
         )
+        col_pick, col_open = st.columns(2)
+        if col_pick.button("フォルダを選択", key="btn_pick_output", use_container_width=True):
+            try:
+                picked = _pick_directory(st.session_state.output_dir)
+            except RuntimeError as exc:
+                st.error(f"フォルダを選択できませんでした: {exc}")
+            else:
+                if picked:
+                    st.session_state.output_dir_pick = picked
+                    st.rerun()
+        if col_open.button("フォルダを開く", key="btn_open_output", use_container_width=True):
+            try:
+                _open_in_file_manager(st.session_state.output_dir)
+            except OSError as exc:
+                st.error(f"フォルダを開けませんでした: {exc}")
+        output_dir = st.session_state.output_dir
         st.caption(f"📁 {output_dir}")
 
     return mode, output_dir, params
@@ -440,12 +500,17 @@ def main() -> None:
     pending_count = sum(
         1 for f in st.session_state.file_list if f.status == STATUS_PENDING
     )
-    col_btn, col_info = st.columns([2, 5])
+    col_btn, col_open_out, col_info = st.columns([2, 1.4, 4])
     start_btn = col_btn.button(
         f"▶ 処理開始　({pending_count} 件)",
         type="primary",
         disabled=(pending_count == 0 or st.session_state.processing),
     )
+    if col_open_out.button("出力先を開く", key="btn_open_output_main", use_container_width=True):
+        try:
+            _open_in_file_manager(output_dir)
+        except OSError as exc:
+            st.error(f"フォルダを開けませんでした: {exc}")
     col_info.caption(f"モード: **{mode}**　出力先: `{output_dir}`")
 
     progress_area = st.empty()

@@ -1,6 +1,6 @@
 """
 インストール済みアプリの起動入口。
-Streamlit を立ち上げ、ブラウザを開き、終了操作でサーバも止める。
+Streamlit を立ち上げてブラウザを開く。終了はブラウザ側かプロセス停止で行う。
 """
 from __future__ import annotations
 
@@ -66,32 +66,25 @@ def _notify_error(message: str) -> None:
         print(message, file=sys.stderr)
 
 
-def _status_window(proc: subprocess.Popen, url: str) -> None:
-    try:
-        import tkinter
-    except ImportError:
-        proc.wait()
+def _find_running_port(start: int = 8501, end: int = 8510) -> int | None:
+    for port in range(start, end + 1):
+        try:
+            with urllib.request.urlopen(f"http://{HOST}:{port}/_stcore/health", timeout=0.4) as resp:
+                if resp.status == 200:
+                    return port
+        except (urllib.error.URLError, TimeoutError, OSError):
+            continue
+    return None
+
+
+def _stop(proc: subprocess.Popen) -> None:
+    if proc.poll() is not None:
         return
-
-    root = tkinter.Tk()
-    root.title("VideoTool")
-    root.geometry("360x120")
-    root.resizable(False, False)
-    tkinter.Label(root, text="動画処理ツールが起動しています").pack(pady=(16, 4))
-    tkinter.Label(root, text=url).pack()
-
-    def shutdown() -> None:
-        if proc.poll() is None:
-            proc.terminate()
-            try:
-                proc.wait(timeout=8)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-        root.destroy()
-
-    tkinter.Button(root, text="終了", command=shutdown, width=12).pack(pady=12)
-    root.protocol("WM_DELETE_WINDOW", shutdown)
-    root.mainloop()
+    proc.terminate()
+    try:
+        proc.wait(timeout=8)
+    except subprocess.TimeoutExpired:
+        proc.kill()
 
 
 def main() -> int:
@@ -106,6 +99,11 @@ def main() -> int:
     except RuntimeError as exc:
         _notify_error(str(exc))
         return 1
+
+    existing = _find_running_port()
+    if existing is not None:
+        webbrowser.open(f"http://{HOST}:{existing}")
+        return 0
 
     try:
         port = _pick_port()
@@ -141,9 +139,10 @@ def main() -> int:
 
     url = f"http://{HOST}:{port}"
     webbrowser.open(url)
-    _status_window(proc, url)
-    if proc.poll() is None:
-        proc.terminate()
+    try:
+        proc.wait()
+    except KeyboardInterrupt:
+        _stop(proc)
     return 0
 
 
