@@ -21,7 +21,8 @@ SolidCompression=yes
 WizardStyle=modern
 UninstallDisplayIcon={app}\VideoTool.exe
 SetupLogging=yes
-CloseApplications=yes
+CloseApplications=force
+CloseApplicationsFilter=VideoTool.exe,python.exe,pythonw.exe
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 InfoBeforeFile=ffmpeg-notice.txt
@@ -32,6 +33,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Files]
 Source: "{#PayloadDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "stop-videotool.ps1"; Flags: dontcopy
 
 [Icons]
 Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\VideoTool.exe"; WorkingDir: "{app}"; Comment: "動画処理ツール"
@@ -46,6 +48,25 @@ Type: filesandordirs; Name: "{app}\bin"
 Type: files; Name: "{app}\videotool.log"
 
 [Code]
+procedure StopVideoToolProcesses;
+var
+  ResultCode: Integer;
+  Script: String;
+  Args: String;
+begin
+  ExtractTemporaryFile('stop-videotool.ps1');
+  Script := ExpandConstant('{tmp}\stop-videotool.ps1');
+  Args := '-NoProfile -ExecutionPolicy Bypass -File "' + Script + '" -AppDir "' + ExpandConstant('{app}') + '"';
+  Exec('powershell.exe', Args, '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  NeedsRestart := False;
+  StopVideoToolProcesses;
+  Result := '';
+end;
+
 function FetchFFmpeg: Boolean;
 var
   ResultCode: Integer;
