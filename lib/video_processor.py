@@ -8,7 +8,10 @@ import sys
 from pathlib import Path
 from typing import Callable, Optional
 
+from .cancel import CancelToken, CancelledError, JobError
 from .ffmpeg_utils import get_ffmpeg_path, probe_video
+
+ProgressCb = Optional[Callable[..., None]]
 
 
 def _parse_duration(info: dict) -> float:
@@ -25,12 +28,16 @@ def _parse_duration(info: dict) -> float:
 def _run_ffmpeg(
     cmd: list[str],
     total_seconds: float,
-    progress_cb: Optional[Callable[[float, str], None]] = None,
+    progress_cb: ProgressCb = None,
+    cancel: Optional[CancelToken] = None,
+    output_path: str | None = None,
 ) -> None:
     """
     ffmpeg を実行し、-progress pipe:2 出力をパースして progress_cb を呼ぶ。
-    progress_cb(ratio: 0.0-1.0, message: str)
+    progress_cb(ratio: 0.0-1.0, key: str, **kwargs)
     """
+    if cancel:
+        cancel.raise_if_cancelled()
     # out_time=HH:MM:SS.ffffff 形式（-progress pipe:2 の出力）
     time_pattern = re.compile(r"^out_time=(\d+):(\d+):(\d+)\.(\d+)")
     popen_kwargs: dict = {}
@@ -46,33 +53,53 @@ def _run_ffmpeg(
         errors="replace",
         **popen_kwargs,
     )
+    if cancel:
+        cancel.attach(process)
     assert process.stderr is not None
     err_tail: list[str] = []
-    for line in process.stderr:
-        line = line.rstrip()
-        if line:
-            err_tail.append(line)
-            if len(err_tail) > 40:
-                err_tail.pop(0)
-        m = time_pattern.match(line)
-        if m and total_seconds > 0 and progress_cb:
-            h = int(m.group(1))
-            mn = int(m.group(2))
-            s = int(m.group(3))
-            us = int(m.group(4))
-            current = h * 3600 + mn * 60 + s + us / 1_000_000
-            ratio = min(current / total_seconds, 0.99)
-            progress_cb(ratio, f"{current:.1f}s / {total_seconds:.1f}s")
+    try:
+        for line in process.stderr:
+            if cancel and cancel.is_cancelled():
+                break
+            line = line.rstrip()
+            if line:
+                err_tail.append(line)
+                if len(err_tail) > 40:
+                    err_tail.pop(0)
+            m = time_pattern.match(line)
+            if m and total_seconds > 0 and progress_cb:
+                h = int(m.group(1))
+                mn = int(m.group(2))
+                s = int(m.group(3))
+                us = int(m.group(4))
+                current = h * 3600 + mn * 60 + s + us / 1_000_000
+                ratio = min(current / total_seconds, 0.99)
+                progress_cb(
+                    ratio,
+                    "progress_time",
+                    current=f"{current:.1f}",
+                    total=f"{total_seconds:.1f}",
+                )
 
-    process.wait()
-    if process.returncode != 0:
-        detail = "\n".join(err_tail[-8:])
-        raise RuntimeError(
-            f"ffmpeg が終了コード {process.returncode} で失敗しました"
-            + (f"\n{detail}" if detail else "")
-        )
-    if progress_cb:
-        progress_cb(1.0, "完了")
+        process.wait()
+        if cancel and cancel.is_cancelled():
+            raise CancelledError()
+        if process.returncode != 0:
+            raise JobError("ffmpeg_failed", code=process.returncode)
+        if progress_cb:
+            progress_cb(1.0, "progress_done")
+    except CancelledError:
+        if output_path:
+            Path(output_path).unlink(missing_ok=True)
+        raise
+    finally:
+        if cancel:
+            cancel.detach()
+        if process.stderr is not None:
+            try:
+                process.stderr.close()
+            except OSError:
+                pass
 
 
 # ---------------------------------------------------------------------------
@@ -90,7 +117,8 @@ def resize_video(
     height: int,
     fps: Optional[int] = None,
     crf: int = 23,
-    progress_cb: Optional[Callable[[float, str], None]] = None,
+    progress_cb: ProgressCb = None,
+    cancel: Optional[CancelToken] = None,
 ) -> None:
     """
     動画をリサイズする。
@@ -112,7 +140,7 @@ def resize_video(
         cmd += ["-r", str(fps)]
     cmd += ["-progress", "pipe:2", output_path]
 
-    _run_ffmpeg(cmd, total, progress_cb)
+    _run_ffmpeg(cmd, total, progress_cb, cancel, output_path)
 
 
 def extract_audio(
@@ -120,7 +148,8 @@ def extract_audio(
     output_path: str,
     format: str = "mp3",
     bitrate: str = "192k",
-    progress_cb: Optional[Callable[[float, str], None]] = None,
+    progress_cb: ProgressCb = None,
+    cancel: Optional[CancelToken] = None,
 ) -> None:
     """動画から音声を抽出する。"""
     Path(output_path).parent.mkdir(parents=True, exist_ok=True)
@@ -135,7 +164,7 @@ def extract_audio(
         "-progress", "pipe:2",
         output_path,
     ]
-    _run_ffmpeg(cmd, total, progress_cb)
+    _run_ffmpeg(cmd, total, progress_cb, cancel, output_path)
 
 
 def _audio_codec(fmt: str) -> str:

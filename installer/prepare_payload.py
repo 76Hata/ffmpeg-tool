@@ -19,7 +19,7 @@ if str(ROOT) not in sys.path:
 
 from tools.netutil import download_file  # noqa: E402
 
-COPY_ITEMS = ("app.py", "lib", "tools", "VERSION", "requirements.txt", "VideoTool.exe")
+COPY_ITEMS = ("app.py", "lib", "tools", "VERSION", "requirements.txt", "VideoTool.exe", "LICENSE")
 
 
 def load_runtime_pins() -> dict:

@@ -2,20 +2,31 @@
 faster-whisper による文字起こしライブラリ。
 モデルは初回実行時にダウンロードされ ~/.cache/huggingface に保存される。
 """
+from __future__ import annotations
+
 import os
 import subprocess
 import tempfile
+import threading
 from pathlib import Path
-from typing import Callable, Iterator, Optional
+from typing import Callable, Optional
 
+from .cancel import CancelToken, CancelledError, JobError
 from .ffmpeg_utils import get_ffmpeg_path
+
+ProgressCb = Optional[Callable[..., None]]
 
 MODEL_SIZES = ["tiny", "base", "small", "medium", "large-v2", "large-v3"]
 DEFAULT_MODEL = "base"
 
 
-def _extract_audio_for_whisper(video_path: str) -> str:
+def _extract_audio_for_whisper(
+    video_path: str,
+    cancel: Optional[CancelToken] = None,
+) -> str:
     """動画から16kHz mono WAVに変換して一時ファイルに保存する。音声データはファイルへ直接書き、Python には載せない。"""
+    if cancel:
+        cancel.raise_if_cancelled()
     tmp = tempfile.NamedTemporaryFile(suffix=".wav", delete=False)
     tmp.close()
     cmd = [
@@ -35,18 +46,68 @@ def _extract_audio_for_whisper(video_path: str) -> str:
         errors="replace",
         creationflags=flags,
     )
+    if cancel:
+        cancel.attach(process)
     assert process.stderr is not None
     err_tail: list[str] = []
-    for line in process.stderr:
-        line = line.rstrip()
-        if line:
-            err_tail.append(line)
-            if len(err_tail) > 20:
-                err_tail.pop(0)
-    process.wait()
-    if process.returncode != 0:
-        raise RuntimeError("音声変換失敗: " + "\n".join(err_tail[-8:]))
-    return tmp.name
+    try:
+        for line in process.stderr:
+            if cancel and cancel.is_cancelled():
+                break
+            line = line.rstrip()
+            if line:
+                err_tail.append(line)
+                if len(err_tail) > 20:
+                    err_tail.pop(0)
+        process.wait()
+        if cancel and cancel.is_cancelled():
+            Path(tmp.name).unlink(missing_ok=True)
+            raise CancelledError()
+        if process.returncode != 0:
+            Path(tmp.name).unlink(missing_ok=True)
+            raise JobError("audio_convert_failed")
+        return tmp.name
+    finally:
+        if cancel:
+            cancel.detach()
+
+
+class _Heartbeat:
+    """モデル読み込みや最初の推論のように、長い無通信区間で UI を更新する。"""
+
+    def __init__(
+        self,
+        progress_cb: ProgressCb,
+        key: str,
+        ratio: float,
+        cancel: Optional[CancelToken],
+        **kwargs: object,
+    ) -> None:
+        self._stop = threading.Event()
+        self._thread = threading.Thread(
+            target=self._run,
+            args=(progress_cb, key, ratio, cancel, kwargs),
+            daemon=True,
+        )
+
+    def _run(self, progress_cb, key, ratio, cancel, kwargs) -> None:
+        elapsed = 0
+        if progress_cb:
+            progress_cb(ratio, key, elapsed=elapsed, **kwargs)
+        while not self._stop.wait(1.0):
+            if cancel and cancel.is_cancelled():
+                return
+            elapsed += 1
+            if progress_cb:
+                progress_cb(ratio, key, elapsed=elapsed, **kwargs)
+
+    def __enter__(self) -> "_Heartbeat":
+        self._thread.start()
+        return self
+
+    def __exit__(self, *_exc) -> None:
+        self._stop.set()
+        self._thread.join(timeout=2)
 
 
 def transcribe(
@@ -54,8 +115,9 @@ def transcribe(
     output_txt: str,
     model_size: str = DEFAULT_MODEL,
     language: Optional[str] = None,
-    device: str = "auto",
-    progress_cb: Optional[Callable[[float, str], None]] = None,
+    device: str = "cpu",
+    progress_cb: ProgressCb = None,
+    cancel: Optional[CancelToken] = None,
 ) -> str:
     """
     動画 / 音声ファイルを文字起こしして output_txt に保存する。
@@ -65,57 +127,67 @@ def transcribe(
 
     Path(output_txt).parent.mkdir(parents=True, exist_ok=True)
 
-    # 動画の場合は音声抽出してから渡す
     suffix = Path(input_path).suffix.lower()
     video_exts = {".mp4", ".mov", ".avi", ".mkv", ".webm", ".flv", ".wmv", ".m4v", ".ts"}
+    audio_path = input_path
+    cleanup = False
     if suffix in video_exts:
         if progress_cb:
-            progress_cb(0.05, "音声抽出中...")
-        audio_path = _extract_audio_for_whisper(input_path)
+            progress_cb(0.05, "extracting_audio", elapsed=0)
+        audio_path = _extract_audio_for_whisper(input_path, cancel)
         cleanup = True
-    else:
-        audio_path = input_path
-        cleanup = False
 
-    if progress_cb:
-        progress_cb(0.1, f"モデル読み込み中（{model_size}）...")
+    try:
+        if cancel:
+            cancel.raise_if_cancelled()
 
-    compute_type = "int8"
-    if device == "auto":
+        device = os.environ.get("VIDEOTOOL_DEVICE", device or "cpu")
+        with _Heartbeat(progress_cb, "loading_model", 0.1, cancel, model=model_size):
+            model = WhisperModel(model_size, device=device, compute_type="int8")
+
+        if cancel:
+            cancel.raise_if_cancelled()
+
+        kwargs: dict = {
+            "beam_size": 1,
+            "vad_filter": True,
+            "condition_on_previous_text": False,
+        }
+        if language:
+            kwargs["language"] = language
+
+        segments, info = model.transcribe(audio_path, **kwargs)
+        total_duration = info.duration or 1.0
+        lines: list[str] = []
+        waiting = _Heartbeat(progress_cb, "transcribing", 0.2, cancel)
+        waiting.__enter__()
+        first = True
         try:
-            import torch
-            device = "cuda" if torch.cuda.is_available() else "cpu"
-        except ImportError:
-            device = "cpu"
+            for segment in segments:
+                if first:
+                    waiting.__exit__(None, None, None)
+                    first = False
+                if cancel:
+                    cancel.raise_if_cancelled()
+                lines.append(segment.text.strip())
+                if progress_cb:
+                    ratio = 0.2 + (segment.end / total_duration) * 0.8
+                    progress_cb(
+                        min(ratio, 0.99),
+                        "progress_time",
+                        current=f"{segment.end:.1f}",
+                        total=f"{total_duration:.1f}",
+                    )
+        finally:
+            if first:
+                waiting.__exit__(None, None, None)
 
-    model = WhisperModel(model_size, device=device, compute_type=compute_type)
-
-    if progress_cb:
-        progress_cb(0.2, "文字起こし中...")
-
-    kwargs: dict = {"beam_size": 5}
-    if language:
-        kwargs["language"] = language
-
-    segments, info = model.transcribe(audio_path, **kwargs)
-    total_duration = info.duration or 1.0
-
-    lines: list[str] = []
-    for segment in segments:
-        lines.append(segment.text.strip())
+        full_text = "\n".join(lines)
+        with open(output_txt, "w", encoding="utf-8") as f:
+            f.write(full_text)
         if progress_cb:
-            ratio = 0.2 + (segment.end / total_duration) * 0.8
-            progress_cb(min(ratio, 0.99), f"{segment.end:.1f}s / {total_duration:.1f}s")
-
-    full_text = "\n".join(lines)
-
-    with open(output_txt, "w", encoding="utf-8") as f:
-        f.write(full_text)
-
-    if cleanup:
-        os.unlink(audio_path)
-
-    if progress_cb:
-        progress_cb(1.0, "完了")
-
-    return full_text
+            progress_cb(1.0, "progress_done")
+        return full_text
+    finally:
+        if cleanup:
+            Path(audio_path).unlink(missing_ok=True)

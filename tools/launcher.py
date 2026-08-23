@@ -18,6 +18,20 @@ os.chdir(HOME)
 LOG = HOME / "videotool.log"
 
 
+def _ensure_stdio() -> None:
+    """pythonw では stdout/stderr が None になり、文字起こしが黙って止まる。"""
+    log_handle = None
+    if sys.stdout is None or sys.stderr is None:
+        log_handle = open(LOG, "a", encoding="utf-8")
+    if sys.stdout is None:
+        sys.stdout = log_handle
+    if sys.stderr is None:
+        sys.stderr = log_handle
+
+
+_ensure_stdio()
+
+
 def _notify_error(message: str) -> None:
     LOG.write_text(message, encoding="utf-8")
     try:
@@ -49,7 +63,7 @@ def _fetch_ffmpeg_with_ui() -> None:
     splash.title("VideoTool")
     splash.geometry("360x90")
     splash.resizable(False, False)
-    tkinter.Label(splash, text="ffmpeg を取得しています...").pack(pady=28)
+    tkinter.Label(splash, text="Downloading ffmpeg...").pack(pady=28)
     splash.update()
     try:
         from tools.fetch_ffmpeg import fetch_ffmpeg

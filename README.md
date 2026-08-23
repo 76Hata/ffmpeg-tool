@@ -1,6 +1,11 @@
 # ffmpeg-tool
 
-ローカルで動く動画処理ツールです。リサイズ、音声抽出、文字起こし（faster-whisper）ができます。画面は Windows のデスクトップウィンドウです。ブラウザもポートも黒いコンソールも使いません。
+ローカルで動く動画処理ツールです。リサイズ、音声抽出、文字起こし（faster-whisper）ができます。画面は Windows のデスクトップウィンドウです。ブラウザもポートも黒いコンソールも使いません。表示言語は英語が既定で、日本語にも切り替えられます。
+
+Created by 76Hata  
+[GitHub](https://github.com/76Hata) · [Zenn](https://zenn.dev/76hata) · [Qiita](https://qiita.com/76Hata)
+
+ライセンスは [MIT](LICENSE) です。
 
 ffmpeg は配布物に含めません。初回起動時、または Windows インストーラーの最後に取得します。
 

@@ -1,0 +1,153 @@
+"""VideoTool の E2E。ワーカー完了が言語切替なしで UI に反映されることを確認する。"""
+from __future__ import annotations
+
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import tkinter as tk
+
+from app import FileItem, VideoToolApp
+from lib.i18n import LANG_EN, LANG_JA, MODE_TRANSCRIBE, STATUS_DONE, t
+
+
+def _pump(root: tk.Tk, app: VideoToolApp, timeout: float = 8.0) -> None:
+    deadline = time.time() + timeout
+    while app.busy and time.time() < deadline:
+        root.update()
+        time.sleep(0.05)
+    root.update()
+
+
+def _fake_transcribe(input_path: str, output_txt: str, **kwargs) -> str:
+    cb = kwargs.get("progress_cb")
+    cancel = kwargs.get("cancel")
+    for i in range(120):
+        if cancel:
+            cancel.raise_if_cancelled()
+        if cb:
+            cb(
+                min(0.2 + i / 150, 0.99),
+                "progress_time",
+                current=str(i),
+                total="120",
+            )
+        time.sleep(0.002)
+    Path(output_txt).write_text("hello from whisper", encoding="utf-8")
+    if cb:
+        cb(1.0, "progress_done")
+    return "hello from whisper"
+
+
+class TranscribeUIE2ETests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.tmp_path = Path(self.tmp.name)
+        self.settings = self.tmp_path / "settings.json"
+        self.patches = [
+            patch("app._read_settings", return_value={}),
+            patch("app._write_settings"),
+            patch("app.get_ffmpeg_path", return_value="ffmpeg"),
+            patch("app.transcribe", side_effect=_fake_transcribe),
+        ]
+        for p in self.patches:
+            p.start()
+        self.root = tk.Tk()
+        self.app = VideoToolApp(self.root)
+        self.app.output_var.set(str(self.tmp_path))
+        self.app.files = [
+            FileItem(path=str(self.tmp_path / "sample.mp4"), name="sample.mp4", size_mb=1.2)
+        ]
+        self.app.mode_var.set(MODE_TRANSCRIBE)
+        self.app._on_mode_change()
+        self.app._refresh_table()
+
+    def tearDown(self) -> None:
+        try:
+            self.app._closed = True
+            if self.app._poll_job:
+                self.root.after_cancel(self.app._poll_job)
+            self.root.destroy()
+        except tk.TclError:
+            pass
+        for p in self.patches:
+            p.stop()
+        self.tmp.cleanup()
+
+    def _start_and_wait(self) -> None:
+        self.app._start()
+        self.root.update()
+        _pump(self.root, self.app)
+        self.assertFalse(self.app.busy, "processing did not finish without extra UI events")
+
+    def test_progress_time_updates_file_item_not_string(self) -> None:
+        item = self.app.files[0]
+        self.app._job_id = 1
+        self.app._on_progress(
+            item,
+            0.5,
+            "progress_time",
+            {"current": "12.3", "total": "60.0"},
+            40.0,
+            1,
+        )
+        self.assertIs(self.app.files[0], item)
+        self.assertEqual(item.message_key, "progress_time")
+        self.assertAlmostEqual(self.app.progress_var.get(), 40.0)
+
+    def test_english_transcribe_completes_without_language_change(self) -> None:
+        self.app.ui_lang = LANG_EN
+        self.app._apply_ui_text()
+        self.root.update()
+        self._start_and_wait()
+        self.assertEqual(self.app.progress_var.get(), 100)
+        self.assertEqual(self.app.status_var.get(), t(LANG_EN, "finished"))
+        self.assertEqual(self.app.files[0].status, STATUS_DONE)
+        self.assertEqual(str(self.app.start_btn.cget("state")), "normal")
+        values = self.app.tree.item("0", "values")
+        self.assertIn(t(LANG_EN, "status_done"), values)
+
+    def test_japanese_transcribe_completes(self) -> None:
+        self.app.ui_lang = LANG_JA
+        self.app._apply_ui_text()
+        self.root.update()
+        self._start_and_wait()
+        self.assertEqual(self.app.progress_var.get(), 100)
+        self.assertEqual(self.app.status_var.get(), t(LANG_JA, "finished"))
+        self.assertEqual(self.app.files[0].status, STATUS_DONE)
+
+    def test_language_switch_during_run_does_not_block_completion(self) -> None:
+        self.app.ui_lang = LANG_EN
+        self.app._apply_ui_text()
+        self.app._start()
+        self.root.update()
+        time.sleep(0.05)
+        self.root.update()
+        self.app.ui_lang_display.set(t(LANG_JA, "ui_ja"))
+        self.app._on_ui_lang_change()
+        _pump(self.root, self.app)
+        self.assertFalse(self.app.busy)
+        self.assertEqual(self.app.progress_var.get(), 100)
+        self.assertEqual(self.app.files[0].status, STATUS_DONE)
+
+    def test_cancel_resets_progress_and_retry_reaches_end(self) -> None:
+        self.app.ui_lang = LANG_EN
+        self.app._apply_ui_text()
+        self.app._start()
+        self.root.update()
+        time.sleep(0.05)
+        self.app._cancel()
+        _pump(self.root, self.app)
+        self.assertFalse(self.app.busy)
+        self.assertEqual(self.app.progress_var.get(), 0)
+        self.app._start()
+        _pump(self.root, self.app)
+        self.assertFalse(self.app.busy)
+        self.assertEqual(self.app.progress_var.get(), 100)
+        self.assertEqual(self.app.files[0].status, STATUS_DONE)
+
+
+if __name__ == "__main__":
+    unittest.main()
