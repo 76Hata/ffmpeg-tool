@@ -1,6 +1,7 @@
 ﻿# VideoTool Windows インストーラーをビルドする。
 # 事前: Python 3.10+ （ペイロード組み立て用）。Inno Setup 6 があれば Setup.exe まで作る。
 $ErrorActionPreference = "Stop"
+$env:PYTHONUTF8 = "1"
 $Root = Resolve-Path (Join-Path $PSScriptRoot "..\..")
 Set-Location $Root
 
