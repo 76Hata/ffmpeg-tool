@@ -154,6 +154,8 @@ def extract_audio(
     """動画から音声を抽出する。"""
     Path(output_path).parent.mkdir(parents=True, exist_ok=True)
     info = probe_video(input_path)
+    if not any(s.get("codec_type") == "audio" for s in info.get("streams") or []):
+        raise JobError("no_audio")
     total = _parse_duration(info)
 
     cmd = [

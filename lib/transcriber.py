@@ -5,6 +5,7 @@ faster-whisper による文字起こしライブラリ。
 from __future__ import annotations
 
 import os
+import json
 import subprocess
 import tempfile
 import threading
@@ -13,6 +14,7 @@ from typing import Callable, Optional, TypedDict
 
 from .cancel import CancelToken, CancelledError, JobError
 from .ffmpeg_utils import get_ffmpeg_path
+from .paths import get_settings_path
 
 ProgressCb = Optional[Callable[..., None]]
 
@@ -71,6 +73,15 @@ def _extract_audio_for_whisper(
             raise CancelledError()
         if process.returncode != 0:
             Path(tmp.name).unlink(missing_ok=True)
+            try:
+                log_path = get_settings_path().parent / "videotool.log"
+                log_path.parent.mkdir(parents=True, exist_ok=True)
+                with log_path.open("a", encoding="utf-8") as log:
+                    log.write(f"audio conversion failed: command={json.dumps(cmd, ensure_ascii=False)}\n"
+                              f"returncode={process.returncode}\nstderr:\n"
+                              + "\n".join(err_tail) + "\n")
+            except OSError:
+                pass
             raise JobError("audio_convert_failed")
         return tmp.name
     finally:

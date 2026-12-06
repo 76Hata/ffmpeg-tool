@@ -42,6 +42,13 @@ def run_lecture_job(input_path: Path, output_dir: Path, options: LectureOptions,
     offset = audio_start - video_start if video and audio else 0.0
     if offset < 0:
         raise JobError('unsupported_audio_offset')
+    want_transcript = bool(options.transcribe_enabled or options.write_transcript_json)
+    if want_transcript and audio is None:
+        if options.capture_slides:
+            # スライド継続のため文字起こしだけ省略する。呼び出し側で利用者向け通知を出す。
+            want_transcript = False
+        else:
+            raise JobError('no_audio')
     target = output_dir / (input_path.stem + '_lecture') if options.capture_slides else output_dir
     if options.capture_slides and target.exists():
         raise JobError('output_exists')
@@ -55,7 +62,8 @@ def run_lecture_job(input_path: Path, output_dir: Path, options: LectureOptions,
                 digest.update(chunk)
         source = {'file_name': input_path.name, 'sha256': digest.hexdigest()}
         segments = []
-        if options.transcribe_enabled or options.write_transcript_json:
+        write_transcript_json = bool(options.write_transcript_json and want_transcript)
+        if want_transcript:
             if options.output_txt is None:
                 raise JobError('invalid_input')
             def collect(segment):
@@ -68,7 +76,7 @@ def run_lecture_job(input_path: Path, output_dir: Path, options: LectureOptions,
             transcribe(str(input_path), str(txt_path), model_size=options.model_size,
                        language=options.language, progress_cb=progress_cb, cancel=cancel,
                        segment_cb=collect)
-        if options.write_transcript_json:
+        if write_transcript_json:
             transcript = {'schema_version': '1.0', 'source': source, 'time_unit': 'seconds',
                           'time_origin': 'video_start' if video else 'audio_start', 'segments': segments}
             (temporary / 'transcript.json').write_text(json.dumps(transcript, ensure_ascii=False, indent=2), encoding='utf-8')
@@ -92,7 +100,7 @@ def run_lecture_job(input_path: Path, output_dir: Path, options: LectureOptions,
             if target.exists():
                 raise JobError('output_exists')
             os.rename(temporary, target)
-            transcript_path = target / 'transcript.json' if options.write_transcript_json else None
+            transcript_path = target / 'transcript.json' if write_transcript_json else None
         else:
             transcript_path = output_dir / (input_path.stem + '.transcript.json')
             os.replace(temporary / 'transcript.json', transcript_path)

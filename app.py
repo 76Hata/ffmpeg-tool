@@ -15,7 +15,7 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
 from lib.cancel import CancelToken, CancelledError, JobError
-from lib.ffmpeg_utils import get_ffmpeg_path
+from lib.ffmpeg_utils import get_ffmpeg_path, has_audio_stream
 from lib.i18n import (
     AUTHOR_LINKS,
     LANG_EN,
@@ -1021,6 +1021,23 @@ class VideoToolApp:
 
                 try:
                     stem = Path(item.path).stem
+                    file_name = Path(item.path).name
+                    needs_audio = mode in (MODE_EXTRACT, MODE_TRANSCRIBE)
+                    slides_want_transcript = mode == MODE_SLIDES and bool(
+                        params.get("transcribe_enabled")
+                    )
+                    missing_audio = False
+                    if needs_audio or slides_want_transcript:
+                        missing_audio = not has_audio_stream(item.path)
+                    if needs_audio and missing_audio:
+                        item.status = STATUS_DONE
+                        item.elapsed = time.time() - start
+                        self._set_item_message(item, "skipped_no_audio")
+                        ui(lambda n=file_name: self._log(self._("no_audio_file", name=n)))
+                        ui(self._refresh_table)
+                        continue
+                    if slides_want_transcript and missing_audio:
+                        ui(lambda n=file_name: self._log(self._("no_audio_file", name=n)))
                     if mode == MODE_RESIZE:
                         out = str(Path(output_dir) / f"{stem}_resized.mp4")
                         resize_video(
@@ -1050,20 +1067,26 @@ class VideoToolApp:
                         item.message = Path(out).name
                     else:
                         out = str(Path(output_dir) / f"{stem}.txt")
-                        if params.get("timestamp_json") or params.get("capture_slides"):
+                        write_json = bool(params.get("timestamp_json"))
+                        capture = bool(params.get("capture_slides"))
+                        do_transcribe = bool(params.get("transcribe_enabled"))
+                        if slides_want_transcript and missing_audio:
+                            write_json = False
+                            do_transcribe = False
+                        if write_json or capture:
                             from lib.lecture.models import LectureOptions
                             from lib.lecture.use_case import run_lecture_job
 
                             run_lecture_job(
                                 Path(item.path), Path(output_dir),
                                 LectureOptions(
-                                    write_transcript_json=params["timestamp_json"],
-                                    capture_slides=params["capture_slides"],
+                                    write_transcript_json=write_json,
+                                    capture_slides=capture,
                                     scene_threshold=params["scene_threshold"],
                                     output_resolution=params["output_resolution"],
                                     model_size=params["model"],
                                     language=params.get("language") or None,
-                                    transcribe_enabled=params["transcribe_enabled"],
+                                    transcribe_enabled=do_transcribe,
                                     output_txt=Path(out),
                                 ),
                                 progress_cb=progress_cb, cancel=self._cancel_token,
@@ -1090,12 +1113,19 @@ class VideoToolApp:
                     ui(self._refresh_table)
                     break
                 except JobError as exc:
-                    item.status = STATUS_ERROR
                     item.elapsed = time.time() - start
-                    self._set_item_message(item, exc.key, **exc.kwargs)
-                    ui(lambda n=item.name, e=exc: self._log(
-                        self._("error_item", name=n, err=self._(e.key, **e.kwargs))
-                    ))
+                    if exc.key == "no_audio":
+                        item.status = STATUS_DONE
+                        self._set_item_message(item, "skipped_no_audio")
+                        ui(lambda n=Path(item.path).name: self._log(
+                            self._("no_audio_file", name=n)
+                        ))
+                    else:
+                        item.status = STATUS_ERROR
+                        self._set_item_message(item, exc.key, **exc.kwargs)
+                        ui(lambda n=item.name, e=exc: self._log(
+                            self._("error_item", name=n, err=self._(e.key, **e.kwargs))
+                        ))
                 except Exception as exc:
                     item.status = STATUS_ERROR
                     item.elapsed = time.time() - start

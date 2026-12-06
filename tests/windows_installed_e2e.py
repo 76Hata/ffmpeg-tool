@@ -213,6 +213,43 @@ try:
     assert not any(1.8 <= c['capture_time'] <= 2.2 for c in low['candidates']), low
     assert any(1.8 <= c['capture_time'] <= 2.2 for c in high['candidates']), high
     print('Threshold persistence and real media sensitivity verified', flush=True)
+
+    # Audio-less real-structure clip: extract/transcribe skip, slides continue.
+    silent = rootdir / 'silent.mp4'
+    subprocess.run([ffmpeg, '-hide_banner', '-loglevel', 'error', '-y',
+                    '-f', 'lavfi', '-i', 'color=c=red:s=640x360:r=10:d=3',
+                    '-f', 'lavfi', '-i', 'color=c=green:s=640x360:r=10:d=3',
+                    '-filter_complex', '[0:v][1:v]concat=n=2:v=1:a=0[v]',
+                    '-map', '[v]', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', str(silent)], check=True)
+    ui._clear_files()
+    ui._append_paths([str(silent), str(video)])
+    out_skip = rootdir / 'no_audio_batch'
+    out_skip.mkdir()
+    ui.output_var.set(str(out_skip))
+    ui.mode_var.set(app.MODE_EXTRACT)
+    ui._on_mode_change()
+    ui.start_btn.invoke()
+    deadline = time.monotonic() + 900
+    while ui.busy and time.monotonic() < deadline:
+        root.update()
+        time.sleep(0.05)
+    root.update()
+    assert ui.files[0].status == app.STATUS_DONE and ui.files[1].status == app.STATUS_DONE, (
+        ui.files[0].status, ui.files[0].message, ui.files[1].status, ui.files[1].message)
+    log_text = ui.log.get('1.0', 'end')
+    assert f'{silent.name} この動画ファイルは音声なしです。' in log_text, log_text
+    assert not list(out_skip.glob(silent.stem + '.*'))
+    assert list(out_skip.glob(video.stem + '.*')), list(out_skip.iterdir())
+    run('silent_transcribe', app.MODE_TRANSCRIBE, source=silent)
+    assert f'{silent.name} この動画ファイルは音声なしです。' in ui.log.get('1.0', 'end')
+    assert not (rootdir / 'silent_transcribe' / 'silent.txt').exists()
+    slides(run('silent_slides', app.MODE_SLIDES, source=silent), 'silent')
+    out_combined = run('silent_combined', app.MODE_SLIDES, also=True, source=silent)
+    slides(out_combined, 'silent')
+    assert {p.name for p in (out_combined / 'silent_lecture').iterdir()} == {'images', 'images.json'}
+    assert f'{silent.name} この動画ファイルは音声なしです。' in ui.log.get('1.0', 'end')
+    print('No-audio skip and slide-continue verified', flush=True)
+
     broken = rootdir / 'broken.mp4'
     broken.write_bytes(b'not a media file')
     run('failure', app.MODE_RESIZE, source=broken, expect_error=True)
