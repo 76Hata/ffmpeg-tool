@@ -15,7 +15,8 @@ UI_LANGS = (LANG_JA, LANG_EN)
 MODE_RESIZE = "resize"
 MODE_EXTRACT = "extract"
 MODE_TRANSCRIBE = "transcribe"
-MODES = (MODE_RESIZE, MODE_EXTRACT, MODE_TRANSCRIBE)
+MODE_SLIDES = "slides"
+MODES = (MODE_RESIZE, MODE_EXTRACT, MODE_TRANSCRIBE, MODE_SLIDES)
 
 PRESET_CUSTOM = "custom"
 PRESET_1080 = "1920x1080"
@@ -65,6 +66,9 @@ STRINGS: dict[str, dict[str, str]] = {
         "mode_resize": "リサイズ",
         "mode_extract": "音声抽出",
         "mode_transcribe": "文字起こし",
+        "mode_slides": "スライドキャプチャ",
+        "also_transcribe": "文字起こしも同時に行う",
+        "batch_failed": "一部または全ての処理が失敗しました",
         "settings": "設定",
         "preset": "プリセット",
         "preset_custom": "カスタム",
@@ -159,6 +163,9 @@ STRINGS: dict[str, dict[str, str]] = {
         "mode_resize": "Resize",
         "mode_extract": "Extract audio",
         "mode_transcribe": "Transcribe",
+        "mode_slides": "Slide capture",
+        "also_transcribe": "Also transcribe",
+        "batch_failed": "Some or all files failed",
         "settings": "Settings",
         "preset": "Preset",
         "preset_custom": "Custom",
@@ -252,6 +259,7 @@ _MODE_LABEL = {
     MODE_RESIZE: "mode_resize",
     MODE_EXTRACT: "mode_extract",
     MODE_TRANSCRIBE: "mode_transcribe",
+    MODE_SLIDES: "mode_slides",
 }
 _PRESET_LABEL = {
     PRESET_CUSTOM: "preset_custom",

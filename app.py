@@ -22,6 +22,8 @@ from lib.i18n import (
     LANG_JA,
     MODE_EXTRACT,
     MODE_RESIZE,
+    MODE_TRANSCRIBE,
+    MODE_SLIDES,
     MODES,
     PRESET_KEYS,
     PRESET_SIZES,
@@ -158,6 +160,7 @@ class VideoToolApp:
         self.lang_var = tk.StringVar(value="ja")
         self.timestamp_json_var = tk.BooleanVar(value=False)
         self.capture_slides_var = tk.BooleanVar(value=False)
+        self.also_transcribe_var = tk.BooleanVar(value=False)
         self.progress_var = tk.DoubleVar(value=0.0)
         self.status_var = tk.StringVar()
         self.count_var = tk.StringVar()
@@ -346,19 +349,22 @@ class VideoToolApp:
         trow.pack(fill="x", padx=8, pady=6)
         self.lbl_model = ttk.Label(trow)
         self.lbl_model.pack(side="left")
-        ttk.Combobox(
+        self.model_box = ttk.Combobox(
             trow, textvariable=self.model_var, values=MODEL_SIZES, state="readonly", width=12
-        ).pack(side="left", padx=8)
+        )
+        self.model_box.pack(side="left", padx=8)
         self.lbl_whisper_lang = ttk.Label(trow)
         self.lbl_whisper_lang.pack(side="left")
-        ttk.Entry(trow, textvariable=self.lang_var, width=8).pack(side="left", padx=8)
+        self.language_entry = ttk.Entry(trow, textvariable=self.lang_var, width=8)
+        self.language_entry.pack(side="left", padx=8)
 
         extra = ttk.Frame(self.transcribe_frame)
         extra.pack(fill="x", padx=8, pady=4)
         self.chk_timestamp_json = ttk.Checkbutton(extra, variable=self.timestamp_json_var)
         self.chk_timestamp_json.pack(side="left", padx=(0, 12))
-        self.chk_capture_slides = ttk.Checkbutton(extra, variable=self.capture_slides_var)
-        self.chk_capture_slides.pack(side="left")
+        self.chk_also_transcribe = ttk.Checkbutton(
+            extra, variable=self.also_transcribe_var, command=self._update_transcribe_controls
+        )
 
         self.out_frame = ttk.LabelFrame(self.root)
         self.out_frame.pack(fill="x", **pad)
@@ -424,7 +430,7 @@ class VideoToolApp:
         self.lbl_model.configure(text=self._("model"))
         self.lbl_whisper_lang.configure(text=self._("whisper_lang"))
         self.chk_timestamp_json.configure(text=self._("timestamp_json"))
-        self.chk_capture_slides.configure(text=self._("capture_slides"))
+        self.chk_also_transcribe.configure(text=self._("also_transcribe"))
         self.out_frame.configure(text=self._("output_folder"))
         self.btn_pick_out.configure(text=self._("pick_folder"))
         self.btn_open_out.configure(text=self._("open_folder"))
@@ -660,6 +666,18 @@ class VideoToolApp:
             self.audio_frame.pack(fill="x")
         else:
             self.transcribe_frame.pack(fill="x")
+            self.chk_timestamp_json.pack_forget()
+            self.chk_also_transcribe.pack_forget()
+            if mode == MODE_SLIDES:
+                self.chk_also_transcribe.pack(side="left")
+            else:
+                self.chk_timestamp_json.pack(side="left", padx=(0, 12))
+            self._update_transcribe_controls()
+
+    def _update_transcribe_controls(self) -> None:
+        enabled = normalize_mode(self.mode_var.get()) != MODE_SLIDES or self.also_transcribe_var.get()
+        self.model_box.configure(state="readonly" if enabled else "disabled")
+        self.language_entry.configure(state="normal" if enabled else "disabled")
 
     def _apply_preset(self) -> None:
         if self._updating_ui:
@@ -791,8 +809,9 @@ class VideoToolApp:
         if mode == MODE_EXTRACT:
             return {"format": self.audio_fmt_var.get(), "bitrate": self.bitrate_var.get()}
         return {"model": self.model_var.get(), "language": self.lang_var.get().strip(),
-                "timestamp_json": bool(self.timestamp_json_var.get()),
-                "capture_slides": bool(self.capture_slides_var.get())}
+                "timestamp_json": bool(self.timestamp_json_var.get()) if mode == MODE_TRANSCRIBE else bool(self.also_transcribe_var.get()),
+                "capture_slides": mode == MODE_SLIDES,
+                "transcribe_enabled": mode == MODE_TRANSCRIBE or bool(self.also_transcribe_var.get())}
 
     def _set_item_message(self, item: FileItem, key: str = "", **kwargs) -> None:
         item.message_key = key
@@ -944,7 +963,7 @@ class VideoToolApp:
                                     capture_slides=params["capture_slides"],
                                     model_size=params["model"],
                                     language=params.get("language") or None,
-                                    transcribe_enabled=True,
+                                    transcribe_enabled=params["transcribe_enabled"],
                                     output_txt=Path(out),
                                 ),
                                 progress_cb=progress_cb, cancel=self._cancel_token,
@@ -956,7 +975,7 @@ class VideoToolApp:
                                 progress_cb=progress_cb, cancel=self._cancel_token,
                             )
                         self._set_item_message(item)
-                        item.message = Path(out).name
+                        item.message = (f"{stem}_lecture" if mode == MODE_SLIDES else Path(out).name)
                     item.status = STATUS_DONE
                     item.elapsed = time.time() - start
                     ui(lambda n=item.name, m=item.message, e=item.elapsed: self._log(
@@ -985,9 +1004,9 @@ class VideoToolApp:
                     ui(lambda n=item.name, e=exc: self._log(self._("error_item", name=n, err=e)))
                 ui(self._refresh_table)
         finally:
-            ui(lambda: self._finish_batch(job_id, cancelled))
+            ui(lambda: self._finish_batch(job_id, cancelled, any(i.status == STATUS_ERROR for i in pending)))
 
-    def _finish_batch(self, job_id: int, cancelled: bool) -> None:
+    def _finish_batch(self, job_id: int, cancelled: bool, failed: bool = False) -> None:
         if self._job_id != job_id:
             return
         self._pending_progress = None
@@ -998,6 +1017,10 @@ class VideoToolApp:
             self._reset_progress()
             self.status_var.set(self._("cancelled"))
             self._log(self._("all_cancelled"))
+        elif failed:
+            self._reset_progress()
+            self.status_var.set(self._("batch_failed"))
+            self._log(self._("batch_failed"))
         else:
             self.progress_var.set(100)
             try:

@@ -20,7 +20,7 @@ jobs:
         run: powershell -ExecutionPolicy Bypass -File installer/windows/build.ps1
       - name: Verify clean installation and GUI initialization
         shell: pwsh
-        timeout-minutes: 10
+        timeout-minutes: 40
         run: |
           $ErrorActionPreference = 'Stop'
           $testRoot = Join-Path $env:RUNNER_TEMP 'videotool-install-test'
@@ -63,6 +63,12 @@ jobs:
           try {
             & (Join-Path $installDir 'runtime/python.exe') 'gui_smoke.py'
             if ($LASTEXITCODE -ne 0) { throw "GUI initialization failed with $LASTEXITCODE" }
+          } finally { Pop-Location }
+          $e2e = (Resolve-Path 'tests/windows_installed_e2e.py').Path
+          Push-Location $installDir
+          try {
+            & (Join-Path $installDir 'runtime/python.exe') $e2e
+            if ($LASTEXITCODE -ne 0) { throw "Installed GUI E2E failed with $LASTEXITCODE" }
           } finally { Pop-Location }
           $launcher = Start-Process -FilePath (Join-Path $installDir 'VideoTool.exe') -WorkingDirectory $installDir -PassThru
           try {

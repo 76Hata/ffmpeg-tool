@@ -1,0 +1,122 @@
+"""Exercise the installed GUI against real media and the real CPU speech model."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+import tkinter as tk
+from tkinter import messagebox
+
+sys.path.insert(0, os.environ['VIDEOTOOL_HOME'])
+import app
+from lib.ffmpeg_utils import get_ffmpeg_path, get_ffprobe_path
+
+rootdir = Path(tempfile.mkdtemp(prefix='videotool-e2e-'))
+ffmpeg = get_ffmpeg_path()
+ffprobe = get_ffprobe_path()
+wav = rootdir / 'speech.wav'
+# Windows' built-in speech synthesizer produces deterministic, intelligible audio.
+script = '''Add-Type -AssemblyName System.Speech
+$s = New-Object System.Speech.Synthesis.SpeechSynthesizer
+$s.SetOutputToWaveFile($env:VIDEOTOOL_E2E_WAV)
+$s.Speak('Hello, this is a test of the video transcription system. The second slide describes the results.')
+$s.Dispose()'''
+os.environ['VIDEOTOOL_E2E_WAV'] = str(wav)
+subprocess.run(['powershell', '-NoProfile', '-Command', script], check=True)
+video = rootdir / 'lecture.mp4'
+subprocess.run([ffmpeg, '-hide_banner', '-loglevel', 'error', '-y',
+                '-f', 'lavfi', '-i', 'color=c=white:s=640x360:r=10:d=5',
+                '-f', 'lavfi', '-i', 'color=c=blue:s=640x360:r=10:d=5',
+                '-i', str(wav), '-filter_complex', '[0:v][1:v]concat=n=2:v=1:a=0[v]',
+                '-map', '[v]', '-map', '2:a', '-c:v', 'libx264', '-pix_fmt', 'yuv420p',
+                '-c:a', 'aac', '-t', '10', str(video)], check=True)
+
+def fail_dialog(title, message, **kwargs):
+    raise AssertionError(f'unexpected dialog {title}: {message}')
+messagebox.showerror = fail_dialog
+messagebox.showwarning = fail_dialog
+messagebox.showinfo = fail_dialog
+root = tk.Tk()
+ui = app.VideoToolApp(root)
+ui.model_var.set('tiny')
+ui.lang_var.set('en')
+
+def run(name, mode, timestamp=False, also=False, source=video, expect_error=False):
+    ui._clear_files()
+    ui._append_paths([str(source)])
+    assert len(ui.files) == 1, (name, 'input not added')
+    output = rootdir / name
+    output.mkdir()
+    ui.output_var.set(str(output))
+    ui.mode_var.set(mode)
+    ui._on_mode_change()
+    ui.timestamp_json_var.set(timestamp)
+    ui.also_transcribe_var.set(also)
+    ui._on_mode_change()
+    ui.start_btn.invoke()
+    deadline = time.monotonic() + 900
+    while ui.busy and time.monotonic() < deadline:
+        root.update()
+        time.sleep(0.05)
+    root.update()
+    assert not ui.busy, f'{name}: timeout'
+    item = ui.files[0]
+    expected = app.STATUS_ERROR if expect_error else app.STATUS_DONE
+    assert item.status == expected, (name, item.status, item.message, ui.status_var.get())
+    if expect_error:
+        assert ui.status_var.get() != ui._('finished'), ui.status_var.get()
+    print(f'{name}: {item.status}, {ui.status_var.get()}', flush=True)
+    return output
+
+def probe(path):
+    result = subprocess.run([ffprobe, '-v', 'error', '-show_streams', '-of', 'json', str(path)],
+                            check=True, capture_output=True, text=True)
+    return json.loads(result.stdout)['streams']
+
+def transcript(out, timestamp):
+    txt = (out / 'lecture.txt').read_text(encoding='utf-8')
+    assert txt.strip(), 'empty real transcription'
+    if timestamp:
+        data = json.loads((out / 'lecture_lecture' / 'transcript.json').read_text(encoding='utf-8'))
+        assert data['segments'], data
+        assert all(0 <= s['start_time'] <= s['end_time'] <= 10.1 and s['text'].strip()
+                   for s in data['segments']), data
+
+def slides(out):
+    folder = out / 'lecture_lecture'
+    data = json.loads((folder / 'images.json').read_text(encoding='utf-8'))
+    candidates = data['candidates']
+    assert len(candidates) >= 2, candidates
+    assert candidates[0]['start_time'] < 1 and any(4.5 <= c['capture_time'] <= 5.5 for c in candidates), candidates
+    for c in candidates:
+        image = folder / c['file']
+        assert image.is_file()
+        stream = probe(image)[0]
+        assert (stream['width'], stream['height']) == (640, 360), stream
+
+try:
+    output = run('resize', app.MODE_RESIZE)
+    streams = probe(output / 'lecture_resized.mp4')
+    assert any(s['codec_type'] == 'video' and s['width'] == 1280 and s['height'] == 720 for s in streams)
+    output = run('audio', app.MODE_EXTRACT)
+    assert any(s['codec_type'] == 'audio' for s in probe(output / ('lecture.' + ui.audio_fmt_var.get())))
+    output = run('plain', app.MODE_TRANSCRIBE)
+    transcript(output, False)
+    assert not (output / 'lecture_lecture').exists()
+    output = run('timestamp', app.MODE_TRANSCRIBE, timestamp=True)
+    transcript(output, True)
+    output = run('slides', app.MODE_SLIDES)
+    slides(output)
+    assert not (output / 'lecture.txt').exists()
+    assert not (output / 'lecture_lecture' / 'transcript.json').exists()
+    output = run('combined', app.MODE_SLIDES, also=True)
+    transcript(output, True)
+    slides(output)
+    broken = rootdir / 'broken.mp4'
+    broken.write_bytes(b'not a media file')
+    run('failure', app.MODE_RESIZE, source=broken, expect_error=True)
+    print('Installed GUI real-media E2E passed', flush=True)
+finally:
+    ui._on_close()
