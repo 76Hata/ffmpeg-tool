@@ -9,12 +9,18 @@ import subprocess
 import tempfile
 import threading
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Callable, Optional, TypedDict
 
 from .cancel import CancelToken, CancelledError, JobError
 from .ffmpeg_utils import get_ffmpeg_path
 
 ProgressCb = Optional[Callable[..., None]]
+
+
+class TranscriptSegment(TypedDict):
+    start_time: float
+    end_time: float
+    text: str
 
 MODEL_SIZES = ["tiny", "base", "small", "medium", "large-v2", "large-v3"]
 DEFAULT_MODEL = "base"
@@ -118,6 +124,7 @@ def transcribe(
     device: str = "cpu",
     progress_cb: ProgressCb = None,
     cancel: Optional[CancelToken] = None,
+    segment_cb: Optional[Callable[[TranscriptSegment], None]] = None,
 ) -> str:
     """
     動画 / 音声ファイルを文字起こしして output_txt に保存する。
@@ -169,7 +176,14 @@ def transcribe(
                     first = False
                 if cancel:
                     cancel.raise_if_cancelled()
-                lines.append(segment.text.strip())
+                text = segment.text.strip()
+                lines.append(text)
+                if segment_cb:
+                    segment_cb({
+                        "start_time": float(segment.start),
+                        "end_time": float(segment.end),
+                        "text": text,
+                    })
                 if progress_cb:
                     ratio = 0.2 + (segment.end / total_duration) * 0.8
                     progress_cb(

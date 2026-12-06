@@ -118,6 +118,21 @@ class TranscribeUIE2ETests(unittest.TestCase):
         self.assertEqual(self.app.status_var.get(), t(LANG_JA, "finished"))
         self.assertEqual(self.app.files[0].status, STATUS_DONE)
 
+    def test_lecture_options_are_forwarded_to_core(self) -> None:
+        self.app.timestamp_json_var.set(True)
+        self.app.capture_slides_var.set(True)
+        with patch("lib.lecture.use_case.run_lecture_job") as run:
+            self._start_and_wait()
+        self.assertEqual(self.app.files[0].status, STATUS_DONE)
+        args, kwargs = run.call_args
+        self.assertEqual(args[0], self.tmp_path / "sample.mp4")
+        self.assertEqual(args[1], self.tmp_path)
+        self.assertTrue(args[2].write_transcript_json)
+        self.assertTrue(args[2].capture_slides)
+        self.assertTrue(args[2].transcribe_enabled)
+        self.assertEqual(args[2].output_txt, self.tmp_path / "sample.txt")
+        self.assertIsNotNone(kwargs["cancel"])
+
     def test_language_switch_during_run_does_not_block_completion(self) -> None:
         self.app.ui_lang = LANG_EN
         self.app._apply_ui_text()

@@ -156,6 +156,8 @@ class VideoToolApp:
         self.bitrate_var = tk.StringVar(value="192k")
         self.model_var = tk.StringVar(value=DEFAULT_MODEL)
         self.lang_var = tk.StringVar(value="ja")
+        self.timestamp_json_var = tk.BooleanVar(value=False)
+        self.capture_slides_var = tk.BooleanVar(value=False)
         self.progress_var = tk.DoubleVar(value=0.0)
         self.status_var = tk.StringVar()
         self.count_var = tk.StringVar()
@@ -351,6 +353,13 @@ class VideoToolApp:
         self.lbl_whisper_lang.pack(side="left")
         ttk.Entry(trow, textvariable=self.lang_var, width=8).pack(side="left", padx=8)
 
+        extra = ttk.Frame(self.transcribe_frame)
+        extra.pack(fill="x", padx=8, pady=4)
+        self.chk_timestamp_json = ttk.Checkbutton(extra, variable=self.timestamp_json_var)
+        self.chk_timestamp_json.pack(side="left", padx=(0, 12))
+        self.chk_capture_slides = ttk.Checkbutton(extra, variable=self.capture_slides_var)
+        self.chk_capture_slides.pack(side="left")
+
         self.out_frame = ttk.LabelFrame(self.root)
         self.out_frame.pack(fill="x", **pad)
         ttk.Entry(self.out_frame, textvariable=self.output_var).pack(
@@ -414,6 +423,8 @@ class VideoToolApp:
         self.lbl_bitrate.configure(text=self._("bitrate"))
         self.lbl_model.configure(text=self._("model"))
         self.lbl_whisper_lang.configure(text=self._("whisper_lang"))
+        self.chk_timestamp_json.configure(text=self._("timestamp_json"))
+        self.chk_capture_slides.configure(text=self._("capture_slides"))
         self.out_frame.configure(text=self._("output_folder"))
         self.btn_pick_out.configure(text=self._("pick_folder"))
         self.btn_open_out.configure(text=self._("open_folder"))
@@ -515,6 +526,8 @@ class VideoToolApp:
             self.model_var.set(model)
         if "language" in data:
             self.lang_var.set(str(data.get("language") or ""))
+        self.timestamp_json_var.set(bool(data.get("timestamp_json", False)))
+        self.capture_slides_var.set(bool(data.get("capture_slides", False)))
         files_dir = str(data.get("last_files_dir") or "").strip()
         if files_dir and Path(files_dir).is_dir():
             self.last_files_dir = files_dir
@@ -537,6 +550,8 @@ class VideoToolApp:
             "bitrate": self.bitrate_var.get(),
             "model": self.model_var.get(),
             "language": self.lang_var.get(),
+            "timestamp_json": bool(self.timestamp_json_var.get()),
+            "capture_slides": bool(self.capture_slides_var.get()),
             "last_files_dir": self.last_files_dir,
             "last_folder_dir": self.last_folder_dir,
             "geometry": self.root.geometry(),
@@ -570,6 +585,8 @@ class VideoToolApp:
             self.bitrate_var,
             self.model_var,
             self.lang_var,
+            self.timestamp_json_var,
+            self.capture_slides_var,
         ):
             var.trace_add("write", self._schedule_save)
 
@@ -773,7 +790,9 @@ class VideoToolApp:
             }
         if mode == MODE_EXTRACT:
             return {"format": self.audio_fmt_var.get(), "bitrate": self.bitrate_var.get()}
-        return {"model": self.model_var.get(), "language": self.lang_var.get().strip()}
+        return {"model": self.model_var.get(), "language": self.lang_var.get().strip(),
+                "timestamp_json": bool(self.timestamp_json_var.get()),
+                "capture_slides": bool(self.capture_slides_var.get())}
 
     def _set_item_message(self, item: FileItem, key: str = "", **kwargs) -> None:
         item.message_key = key
@@ -914,14 +933,28 @@ class VideoToolApp:
                         item.message = Path(out).name
                     else:
                         out = str(Path(output_dir) / f"{stem}.txt")
-                        transcribe(
-                            item.path,
-                            out,
-                            model_size=params["model"],
-                            language=params.get("language") or None,
-                            progress_cb=progress_cb,
-                            cancel=self._cancel_token,
-                        )
+                        if params.get("timestamp_json") or params.get("capture_slides"):
+                            from lib.lecture.models import LectureOptions
+                            from lib.lecture.use_case import run_lecture_job
+
+                            run_lecture_job(
+                                Path(item.path), Path(output_dir),
+                                LectureOptions(
+                                    write_transcript_json=params["timestamp_json"],
+                                    capture_slides=params["capture_slides"],
+                                    model_size=params["model"],
+                                    language=params.get("language") or None,
+                                    transcribe_enabled=True,
+                                    output_txt=Path(out),
+                                ),
+                                progress_cb=progress_cb, cancel=self._cancel_token,
+                            )
+                        else:
+                            transcribe(
+                                item.path, out, model_size=params["model"],
+                                language=params.get("language") or None,
+                                progress_cb=progress_cb, cancel=self._cancel_token,
+                            )
                         self._set_item_message(item)
                         item.message = Path(out).name
                     item.status = STATUS_DONE
