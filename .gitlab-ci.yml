@@ -1,0 +1,148 @@
+# VideoTool CI — 変更されたファイルの構文チェックと静的解析。
+#
+# - 実行先: VPS の自前 Runner ka-vps-runner（Docker executor・tag: ka-vps）だけ
+# - 対象: MR ではマージ元とマージ先の差分、private・main への push では push 前後の差分
+#   （削除されたファイルは対象外）
+# - 構文チェック:
+#     Python  (.py)    python3 の compile()（Python 3.12 の文法）
+#     Shell   (.sh)    bash -n
+#     JSON    (.json)  python3 の json
+#     TOML    (.toml)  python3 の tomllib
+# - 静的解析（チェックのみ・自動修正しない）:
+#     Python (.py) → ruff check --no-fix（設定ファイルを置かず Ruff 既定のルール）
+# - フォーマット・型チェックは、このリポジトリに Ruff format / mypy の設定が無いため対象外。
+#   設定（pyproject.toml）を追加する場合は、ここへ ruff format --check と mypy を足す。
+# - イメージ python:3.12-bookworm（配布物の Python 3.12 に一致）。
+#   対象が無ければ Ruff を導入せずに成功する。
+#   Python の対象があるときだけ Ruff の単体バイナリを取得し、.ci-tools/ にキャッシュする。
+#   テスト実行・本番依存の導入・インストーラーのビルドは行わない（Windows の検証は GitHub Actions）。
+# - 差分の基準コミットが決まらない・取得できないときは失敗にする（成功扱いにしない）。
+
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_PIPELINE_SOURCE == "push" && ($CI_COMMIT_BRANCH == "private" || $CI_COMMIT_BRANCH == "main")
+  auto_cancel:
+    on_new_commit: interruptible
+
+stages:
+  - check
+
+syntax-lint-check:
+  stage: check
+  image: python:3.12-bookworm
+  tags:
+    - ka-vps
+  allow_failure: false
+  interruptible: true
+  timeout: 10 minutes
+  variables:
+    GIT_DEPTH: "1"
+    RUFF_VERSION: "0.15.7"
+  cache:
+    key: "videotool-ci-ruff-${RUFF_VERSION}"
+    paths:
+      - .ci-tools/
+  script:
+    - |
+      set -euo pipefail
+      job_t0=$(date +%s%N)
+      echo "tools: $(bash --version | head -1) / $(python3 --version) / $(git --version)"
+
+      if [ "$CI_PIPELINE_SOURCE" = "merge_request_event" ]; then
+        base="${CI_MERGE_REQUEST_DIFF_BASE_SHA:-}"
+      else
+        base="${CI_COMMIT_BEFORE_SHA:-}"
+      fi
+      case "$base" in
+        ""|0000000000000000000000000000000000000000)
+          echo "ERROR: 差分の基準コミットが決まらないため、チェックを成功扱いにしない"
+          exit 1 ;;
+      esac
+      if ! git cat-file -e "${base}^{commit}" 2>/dev/null; then
+        git fetch --quiet --no-tags --depth=1 origin "$base" \
+          || { echo "ERROR: 差分の基準コミット ${base} を取得できない"; exit 1; }
+      fi
+      changed=$(git -c core.quotepath=false diff --no-renames --name-only --diff-filter=ACMT "$base" "$CI_COMMIT_SHA") \
+        || { echo "ERROR: 差分を取得できない"; exit 1; }
+      deleted=$(git -c core.quotepath=false diff --no-renames --name-only --diff-filter=D "$base" "$CI_COMMIT_SHA") \
+        || { echo "ERROR: 差分を取得できない"; exit 1; }
+      echo "diff: ${base:0:8}..${CI_COMMIT_SHA:0:8}"
+
+      data=(); sh=(); other=(); py=()
+      while IFS= read -r f; do
+        [ -n "$f" ] || continue
+        if [ -L "$f" ] || [ ! -f "$f" ]; then other+=("$f"); continue; fi
+        case "$f" in
+          *.py) data+=("$f"); py+=("$f") ;;
+          *.json|*.toml) data+=("$f") ;;
+          *.sh) sh+=("$f") ;;
+          *) other+=("$f") ;;
+        esac
+      done <<< "$changed"
+      for f in "${other[@]}"; do echo "SKIP 対象外 $f"; done
+      while IFS= read -r f; do
+        if [ -n "$f" ]; then echo "SKIP 削除 $f"; fi
+      done <<< "$deleted"
+
+      syntax_total=$(( ${#data[@]} + ${#sh[@]} ))
+      echo "構文チェック対象: ${syntax_total} 件 / 静的解析対象: ${#py[@]} 件"
+      if [ "$syntax_total" -eq 0 ] && [ "${#py[@]}" -eq 0 ]; then
+        echo "構文・静的解析の対象ファイルはありません（追加ツール導入なし）"
+        echo "job_elapsed_ms=$(( ($(date +%s%N) - job_t0) / 1000000 ))"
+        exit 0
+      fi
+
+      # --- 構文チェック ---
+      fail=0
+      if [ ${#data[@]} -gt 0 ]; then
+        python3 - "${data[@]}" <<'PY' || fail=1
+      import json
+      import sys
+      import tomllib
+
+      bad = 0
+      for path in sys.argv[1:]:
+          kind = path.rsplit(".", 1)[-1]
+          try:
+              with open(path, "rb") as fh:
+                  if kind == "py":
+                      compile(fh.read(), path, "exec", dont_inherit=True)
+                  elif kind == "toml":
+                      tomllib.load(fh)
+                  else:
+                      json.load(fh)
+              print(f"OK   {kind:<6} {path}")
+          except (SyntaxError, ValueError) as exc:
+              bad += 1
+              print(f"NG   {kind:<6} {path}: {exc}")
+      sys.exit(1 if bad else 0)
+      PY
+      fi
+      for f in "${sh[@]}"; do
+        if bash -n "$f"; then echo "OK   sh     $f"; else echo "NG   sh     $f"; fail=1; fi
+      done
+      if [ "$fail" -ne 0 ]; then
+        echo "ERROR: 構文エラーがあります"
+        exit 1
+      fi
+      echo "構文チェック: すべて成功"
+
+      # --- 静的解析（Python / Ruff 既定のルール） ---
+      if [ "${#py[@]}" -gt 0 ]; then
+        mkdir -p .ci-tools
+        if [ ! -x .ci-tools/ruff ] || ! .ci-tools/ruff --version 2>/dev/null | grep -q "ruff ${RUFF_VERSION}"; then
+          echo "Ruff ${RUFF_VERSION} を取得します"
+          curl -fsSL "https://github.com/astral-sh/ruff/releases/download/${RUFF_VERSION}/ruff-x86_64-unknown-linux-gnu.tar.gz" \
+            | tar -xz -C .ci-tools --strip-components=1 \
+            || { echo "ERROR: 環境構築に失敗（Ruff 取得）"; exit 1; }
+          chmod +x .ci-tools/ruff
+        fi
+        echo "静的解析(Python): ${py[*]}"
+        .ci-tools/ruff check --no-fix "${py[@]}" \
+          || { echo "ERROR: 静的解析(Python)の違反があります"; exit 1; }
+        echo "静的解析(Python): すべて成功"
+      else
+        echo "静的解析(Python)の対象ファイルはありません（Ruff 導入スキップ）"
+      fi
+      echo "job_elapsed_ms=$(( ($(date +%s%N) - job_t0) / 1000000 ))"

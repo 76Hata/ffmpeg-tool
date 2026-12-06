@@ -28,6 +28,11 @@ class I18nTests(unittest.TestCase):
     def test_key_sets_match(self) -> None:
         self.assertEqual(set(STRINGS[LANG_JA]), set(STRINGS[LANG_EN]))
 
+    def test_partial_result_messages_name_the_folder(self) -> None:
+        for lang in (LANG_JA, LANG_EN):
+            for key in ("partial_mismatch", "partial_kept"):
+                self.assertIn("X:/out/a_lecture.partial", t(lang, key, path="X:/out/a_lecture.partial"))
+
     def test_default_lang_is_english(self) -> None:
         self.assertEqual(normalize_ui_lang(None), LANG_EN)
         self.assertEqual(normalize_ui_lang("unknown"), LANG_EN)

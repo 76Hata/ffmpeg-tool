@@ -96,12 +96,13 @@ select_threshold(3)
 ui.model_var.set('tiny')
 ui.lang_var.set('en')
 
-def run(name, mode, timestamp=False, also=False, source=video, expect_error=False):
+def run(name, mode, timestamp=False, also=False, source=video, expect_error=False, output=None):
     ui._clear_files()
     ui._append_paths([str(source)])
     assert len(ui.files) == 1, (name, 'input not added')
-    output = rootdir / name
-    output.mkdir()
+    if output is None:
+        output = rootdir / name
+        output.mkdir()
     ui.output_var.set(str(output))
     ui.mode_var.set(mode)
     ui._on_mode_change()
@@ -252,6 +253,80 @@ try:
     assert {p.name for p in (out_combined / 'silent_lecture').iterdir()} == {'images', 'images.json'}
     assert f'{silent.name} この動画ファイルは音声なしです。' in ui.log.get('1.0', 'end')
     print('No-audio skip and slide-continue verified', flush=True)
+
+    # 2.0.2: finished images survive a cancel, a GUI re-run continues from them with
+    # the same frames as the full-decode method, and changed settings are refused untouched.
+    from lib.cancel import CancelToken, CancelledError
+    from lib.lecture.capture import capture_slides
+    from lib.lecture.models import LectureOptions
+    from lib.lecture.use_case import run_lecture_job
+    colours = ['red', 'blue', 'green', 'yellow', 'white', 'gray']
+    steps_base = rootdir / 'steps_base.mp4'
+    colour_inputs = []
+    for colour in colours:
+        colour_inputs += ['-f', 'lavfi', '-i', f'color=c={colour}:s=640x360:r=10:d=2']
+    subprocess.run([ffmpeg, '-hide_banner', '-loglevel', 'error', '-y', *colour_inputs,
+                    '-filter_complex', ''.join(f'[{i}:v]' for i in range(len(colours))) + f'concat=n={len(colours)}:v=1:a=0[v]',
+                    '-map', '[v]', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', str(steps_base)], check=True)
+    steps = rootdir / 'steps.mp4'
+    subprocess.run([ffmpeg, '-hide_banner', '-loglevel', 'error', '-y', '-i', str(steps_base),
+                    '-c', 'copy', '-output_ts_offset', '2.5', str(steps)], check=True)
+
+    def interrupt_after_three(folder):
+        folder.mkdir()
+        token = CancelToken()
+        def stop(ratio, key, **kwargs):
+            if key == 'capture_progress' and kwargs['current'] == 3:
+                token.cancel()
+        try:
+            run_lecture_job(steps, folder, LectureOptions(False, True), progress_cb=stop, cancel=token)
+        except CancelledError:
+            pass
+        else:
+            raise AssertionError('job was not cancelled')
+        partial = folder / 'steps_lecture.partial'
+        assert sorted(p.name for p in (partial / 'images').iterdir()) == ['c000001.png', 'c000002.png', 'c000003.png']
+        assert not (folder / 'steps_lecture').exists()
+        return partial
+
+    # Record every FFmpeg command of the capture module to prove the seek method is
+    # used with the bundled Windows FFmpeg (a silent fall-back would still pass the
+    # byte comparison below but would not fix the slow capture).
+    import lib.lecture.capture as capture_module
+    capture_commands = []
+    original_run = capture_module._run
+    def recording_run(cmd, cancel):
+        capture_commands.append(list(cmd))
+        return original_run(cmd, cancel)
+    capture_module._run = recording_run
+
+    resumed = rootdir / 'resume_gui'
+    interrupt_after_three(resumed)
+    run('resume_gui', app.MODE_SLIDES, source=steps, output=resumed)
+    saves = [c for c in capture_commands if '-frames:v' in c and '-y' in c]
+    assert len(saves) == len(colours), (len(saves), saves)
+    assert all('-ss' in c and c.index('-ss') < c.index('-i') for c in saves), saves
+    data = slides(resumed, 'steps')
+    assert [round(c['start_time']) for c in data['candidates']] == [0, 2, 4, 6, 8, 10], data['candidates']
+    assert {p.name for p in resumed.iterdir()} == {'steps_lecture'}
+    assert {p.name for p in (resumed / 'steps_lecture').iterdir()} == {'images', 'images.json'}
+    reference = rootdir / 'reference'
+    reference.mkdir()
+    full_decode = capture_slides(steps, reference)
+    assert [c['start_time'] for c in data['candidates']] == [c['start_time'] for c in full_decode]
+    for got, want in zip(data['candidates'], full_decode):
+        assert (resumed / 'steps_lecture' / got['file']).read_bytes() == (reference / want['file']).read_bytes(), got['id']
+
+    mismatch = rootdir / 'mismatch_gui'
+    kept = interrupt_after_three(mismatch)
+    select_threshold(4)
+    run('mismatch_gui', app.MODE_SLIDES, source=steps, expect_error=True, output=mismatch)
+    select_threshold(3)
+    assert str(kept) in ui.log.get('1.0', 'end'), ui.log.get('1.0', 'end')
+    assert sorted(p.name for p in (kept / 'images').iterdir()) == ['c000001.png', 'c000002.png', 'c000003.png']
+    assert not (mismatch / 'steps_lecture').exists()
+    capture_module._run = original_run
+    print('Interrupted slide job kept its images, resumed with identical frames, and refused changed settings', flush=True)
 
     broken = rootdir / 'broken.mp4'
     broken.write_bytes(b'not a media file')

@@ -7,18 +7,32 @@ import math
 import os
 import shutil
 import tempfile
+from dataclasses import dataclass
 from pathlib import Path
 
 from lib.cancel import JobError
 from lib.ffmpeg_utils import probe_video
 from lib.transcriber import transcribe
-from .capture import capture_slides
+from .capture import capture_slides, frame_interval
 from .models import LectureOptions, LectureResult
+from .workspace import LectureWorkspace, partial_dir_for
 
 
-def run_lecture_job(input_path: Path, output_dir: Path, options: LectureOptions,
-                    progress_cb=None, cancel=None) -> LectureResult:
-    input_path, output_dir = Path(input_path), Path(output_dir)
+@dataclass(frozen=True)
+class _Plan:
+    input_path: Path
+    output_dir: Path
+    options: LectureOptions
+    duration: float
+    offset: float
+    has_video: bool
+    want_transcript: bool
+    interval: float | None
+    progress_cb: object
+    cancel: object
+
+
+def _plan(input_path: Path, output_dir: Path, options: LectureOptions, progress_cb, cancel) -> _Plan:
     if not input_path.is_file() or not output_dir.is_dir():
         raise JobError('invalid_input')
     if not (options.capture_slides or options.write_transcript_json):
@@ -49,63 +63,112 @@ def run_lecture_job(input_path: Path, output_dir: Path, options: LectureOptions,
             want_transcript = False
         else:
             raise JobError('no_audio')
-    target = output_dir / (input_path.stem + '_lecture') if options.capture_slides else output_dir
-    if options.capture_slides and target.exists():
+    if want_transcript and options.output_txt is None:
+        raise JobError('invalid_input')
+    return _Plan(input_path, output_dir, options, duration, offset, video is not None, want_transcript,
+                 frame_interval(video) if video else None, progress_cb, cancel)
+
+
+def _sha256(path: Path, cancel) -> str:
+    digest = hashlib.sha256()
+    with path.open('rb') as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b''):
+            if cancel:
+                cancel.raise_if_cancelled()
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _transcribe(plan: _Plan, txt_path: Path) -> list[dict]:
+    """文字起こしを1回実行し、TXT を txt_path に書いて、時刻つきセグメントを返す。"""
+    segments: list[dict] = []
+
+    def collect(segment):
+        start, end = float(segment['start_time']) + plan.offset, float(segment['end_time']) + plan.offset
+        if not (math.isfinite(start) and math.isfinite(end) and 0 <= start <= end <= plan.duration + 0.1):
+            raise JobError('invalid_timestamps')
+        segments.append({'id': f't{len(segments)+1:06}', 'start_time': start,
+                         'end_time': end, 'text': segment['text']})
+
+    options = plan.options
+    transcribe(str(plan.input_path), str(txt_path), model_size=options.model_size,
+               language=options.language, progress_cb=plan.progress_cb, cancel=plan.cancel,
+               segment_cb=collect)
+    return segments
+
+
+def _write_transcript_json(plan: _Plan, source: dict, segments: list[dict], directory: Path) -> None:
+    transcript = {'schema_version': '1.0', 'source': source, 'time_unit': 'seconds',
+                  'time_origin': 'video_start' if plan.has_video else 'audio_start', 'segments': segments}
+    (directory / 'transcript.json').write_text(json.dumps(transcript, ensure_ascii=False, indent=2), encoding='utf-8')
+
+
+def _run_slide_job(plan: _Plan, source: dict) -> LectureResult:
+    """画像を作業フォルダへ1枚ずつ保存し、全工程が終わってから公開名へ改名する。
+
+    途中で止まっても作業フォルダ（<動画名>_lecture.partial）は残り、再実行で続きから処理する。
+    """
+    options = plan.options
+    target = plan.output_dir / (plan.input_path.stem + '_lecture')
+    workspace = LectureWorkspace(partial_dir_for(plan.output_dir, plan.input_path.stem))
+    workspace.open(source['sha256'], {'scene_threshold': options.scene_threshold,
+                                      'output_resolution': options.output_resolution})
+    partial = workspace.directory
+    candidates = capture_slides(plan.input_path, partial, progress_cb=plan.progress_cb, cancel=plan.cancel,
+                                threshold=options.scene_threshold,
+                                output_resolution=options.output_resolution,
+                                duration=plan.duration, frame_interval=plan.interval,
+                                checkpoint=workspace)
+    write_json = bool(options.write_transcript_json and plan.want_transcript)
+    if plan.want_transcript:
+        signature = {'model_size': options.model_size, 'language': options.language, 'json': write_json}
+        txt_path = partial / options.output_txt.name
+        finished = (workspace.transcript_done(signature) and txt_path.is_file()
+                    and (not write_json or (partial / 'transcript.json').is_file()))
+        if not finished:
+            segments = _transcribe(plan, txt_path)
+            if write_json:
+                _write_transcript_json(plan, source, segments, partial)
+            workspace.mark_transcript_done(signature)
+    manifest = {'schema_version': '1.0', 'source': dict(source, duration=plan.duration),
+                'time_unit': 'seconds', 'time_origin': 'video_start',
+                'detector': {'name': 'ffmpeg', 'parameters': {'threshold': options.scene_threshold}},
+                'output_resolution': options.output_resolution,
+                'candidates': candidates,
+                'selected': [{'candidate_id': c['id'], 'start_time': c['start_time']} for c in candidates]}
+    (partial / 'images.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding='utf-8')
+    if plan.cancel:
+        plan.cancel.raise_if_cancelled()
+    if target.exists():
         raise JobError('output_exists')
-    temporary = Path(tempfile.mkdtemp(prefix='.' + input_path.stem + '_lecture-', dir=output_dir))
+    os.rename(partial, target)
+    LectureWorkspace.discard_bookkeeping(target)
+    return LectureResult(target, target / 'transcript.json' if write_json else None, target / 'images.json')
+
+
+def _run_transcript_job(plan: _Plan, source: dict) -> LectureResult:
+    """文字起こしのみ。TXT は指定先へ、タイムスタンプ JSON は完成後に出力先へ置く。"""
+    temporary = Path(tempfile.mkdtemp(prefix='.' + plan.input_path.stem + '_lecture-', dir=plan.output_dir))
     try:
-        digest = hashlib.sha256()
-        with input_path.open('rb') as f:
-            for chunk in iter(lambda: f.read(1024 * 1024), b''):
-                if cancel:
-                    cancel.raise_if_cancelled()
-                digest.update(chunk)
-        source = {'file_name': input_path.name, 'sha256': digest.hexdigest()}
-        segments = []
-        write_transcript_json = bool(options.write_transcript_json and want_transcript)
-        if want_transcript:
-            if options.output_txt is None:
-                raise JobError('invalid_input')
-            def collect(segment):
-                start, end = float(segment['start_time']) + offset, float(segment['end_time']) + offset
-                if not (math.isfinite(start) and math.isfinite(end) and 0 <= start <= end <= duration + 0.1):
-                    raise JobError('invalid_timestamps')
-                segments.append({'id': f't{len(segments)+1:06}', 'start_time': start,
-                                 'end_time': end, 'text': segment['text']})
-            txt_path = temporary / options.output_txt.name if options.capture_slides else options.output_txt
-            transcribe(str(input_path), str(txt_path), model_size=options.model_size,
-                       language=options.language, progress_cb=progress_cb, cancel=cancel,
-                       segment_cb=collect)
-        if write_transcript_json:
-            transcript = {'schema_version': '1.0', 'source': source, 'time_unit': 'seconds',
-                          'time_origin': 'video_start' if video else 'audio_start', 'segments': segments}
-            (temporary / 'transcript.json').write_text(json.dumps(transcript, ensure_ascii=False, indent=2), encoding='utf-8')
-        if options.capture_slides:
-            candidates = capture_slides(input_path, temporary, progress_cb=progress_cb, cancel=cancel,
-                                        threshold=options.scene_threshold,
-                                        output_resolution=options.output_resolution)
-            starts = [float(c['start_time']) for c in candidates]
-            if any(not math.isfinite(t) or t < 0 or t >= duration for t in starts) or starts != sorted(set(starts)):
-                raise JobError('invalid_timestamps')
-            manifest = {'schema_version': '1.0', 'source': dict(source, duration=duration),
-                        'time_unit': 'seconds', 'time_origin': 'video_start',
-                        'detector': {'name': 'ffmpeg', 'parameters': {'threshold': options.scene_threshold}},
-                        'output_resolution': options.output_resolution,
-                        'candidates': candidates,
-                        'selected': [{'candidate_id': c['id'], 'start_time': c['start_time']} for c in candidates]}
-            (temporary / 'images.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding='utf-8')
-        if cancel:
-            cancel.raise_if_cancelled()
-        if options.capture_slides:
-            if target.exists():
-                raise JobError('output_exists')
-            os.rename(temporary, target)
-            transcript_path = target / 'transcript.json' if write_transcript_json else None
-        else:
-            transcript_path = output_dir / (input_path.stem + '.transcript.json')
-            os.replace(temporary / 'transcript.json', transcript_path)
-        return LectureResult(target, transcript_path,
-                             target / 'images.json' if options.capture_slides else None)
+        segments = _transcribe(plan, plan.options.output_txt)
+        _write_transcript_json(plan, source, segments, temporary)
+        if plan.cancel:
+            plan.cancel.raise_if_cancelled()
+        transcript_path = plan.output_dir / (plan.input_path.stem + '.transcript.json')
+        os.replace(temporary / 'transcript.json', transcript_path)
+        return LectureResult(plan.output_dir, transcript_path, None)
     finally:
         if temporary.exists():
             shutil.rmtree(temporary)
+
+
+def run_lecture_job(input_path: Path, output_dir: Path, options: LectureOptions,
+                    progress_cb=None, cancel=None) -> LectureResult:
+    input_path, output_dir = Path(input_path), Path(output_dir)
+    plan = _plan(input_path, output_dir, options, progress_cb, cancel)
+    if options.capture_slides and (output_dir / (input_path.stem + '_lecture')).exists():
+        raise JobError('output_exists')
+    source = {'file_name': input_path.name, 'sha256': _sha256(input_path, cancel)}
+    if options.capture_slides:
+        return _run_slide_job(plan, source)
+    return _run_transcript_job(plan, source)

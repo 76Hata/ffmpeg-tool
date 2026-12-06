@@ -180,36 +180,41 @@ def transcribe(
         waiting = _Heartbeat(progress_cb, "transcribing", 0.2, cancel)
         waiting.__enter__()
         first = True
+        # 認識できた分から順に書く。完了するまで output_txt には触れず、途中で止まっても
+        # ここまでの文字は <output_txt>.partial に残る。
+        partial_txt = output_txt + ".partial"
         try:
-            for segment in segments:
-                if first:
-                    waiting.__exit__(None, None, None)
-                    first = False
-                if cancel:
-                    cancel.raise_if_cancelled()
-                text = segment.text.strip()
-                lines.append(text)
-                if segment_cb:
-                    segment_cb({
-                        "start_time": float(segment.start),
-                        "end_time": float(segment.end),
-                        "text": text,
-                    })
-                if progress_cb:
-                    ratio = 0.2 + (segment.end / total_duration) * 0.8
-                    progress_cb(
-                        min(ratio, 0.99),
-                        "progress_time",
-                        current=f"{segment.end:.1f}",
-                        total=f"{total_duration:.1f}",
-                    )
+            with open(partial_txt, "w", encoding="utf-8") as sink:
+                for segment in segments:
+                    if first:
+                        waiting.__exit__(None, None, None)
+                        first = False
+                    if cancel:
+                        cancel.raise_if_cancelled()
+                    text = segment.text.strip()
+                    sink.write(("\n" if lines else "") + text)
+                    sink.flush()
+                    lines.append(text)
+                    if segment_cb:
+                        segment_cb({
+                            "start_time": float(segment.start),
+                            "end_time": float(segment.end),
+                            "text": text,
+                        })
+                    if progress_cb:
+                        ratio = 0.2 + (segment.end / total_duration) * 0.8
+                        progress_cb(
+                            min(ratio, 0.99),
+                            "progress_time",
+                            current=f"{segment.end:.1f}",
+                            total=f"{total_duration:.1f}",
+                        )
         finally:
             if first:
                 waiting.__exit__(None, None, None)
 
+        os.replace(partial_txt, output_txt)
         full_text = "\n".join(lines)
-        with open(output_txt, "w", encoding="utf-8") as f:
-            f.write(full_text)
         if progress_cb:
             progress_cb(1.0, "progress_done")
         return full_text

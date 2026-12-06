@@ -42,6 +42,7 @@ from lib.i18n import (
     status_label,
     t,
 )
+from lib.lecture.workspace import partial_dir_for
 from lib.paths import get_settings_path
 from lib.transcriber import DEFAULT_MODEL, MODEL_SIZES, transcribe
 from lib.video_processor import AUDIO_FORMATS, SUPPORTED_VIDEO_EXTS, extract_audio, resize_video
@@ -1004,6 +1005,14 @@ class VideoToolApp:
                 ui(self._refresh_table)
                 start = time.time()
 
+                def note_partial_results(file_item=item) -> None:
+                    """スライド取得が止まったとき、残った途中結果の場所を知らせる。"""
+                    if mode != MODE_SLIDES:
+                        return
+                    partial = partial_dir_for(Path(output_dir), Path(file_item.path).stem)
+                    if partial.is_dir():
+                        ui(lambda p=str(partial): self._log(self._("partial_kept", path=p)))
+
                 def progress_cb(
                     ratio: float,
                     key: str,
@@ -1110,6 +1119,7 @@ class VideoToolApp:
                     item.elapsed = time.time() - start
                     self._set_item_message(item, "cancelled_item")
                     ui(lambda n=item.name: self._log(self._("error_item", name=n, err=self._("cancelled_item"))))
+                    note_partial_results()
                     ui(self._refresh_table)
                     break
                 except JobError as exc:
@@ -1126,12 +1136,14 @@ class VideoToolApp:
                         ui(lambda n=item.name, e=exc: self._log(
                             self._("error_item", name=n, err=self._(e.key, **e.kwargs))
                         ))
+                        note_partial_results()
                 except Exception as exc:
                     item.status = STATUS_ERROR
                     item.elapsed = time.time() - start
                     self._set_item_message(item)
                     item.message = str(exc)[:80]
                     ui(lambda n=item.name, e=exc: self._log(self._("error_item", name=n, err=e)))
+                    note_partial_results()
                 ui(self._refresh_table)
         finally:
             ui(lambda: self._finish_batch(job_id, cancelled, any(i.status == STATUS_ERROR for i in pending)))
