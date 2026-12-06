@@ -36,7 +36,7 @@ jobs:
           foreach ($name in @('ffmpeg', 'ffprobe')) {
             $exe = Join-Path $installDir "bin/$name.exe"
             if (-not (Test-Path $exe)) { throw "Missing $exe" }
-            & $exe -version | Select-Object -First 1
+            & $exe -version
             if ($LASTEXITCODE -ne 0) { throw "$name failed with $LASTEXITCODE" }
           }
           $env:VIDEOTOOL_HOME = $installDir
