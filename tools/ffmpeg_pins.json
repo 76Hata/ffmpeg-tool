@@ -1,13 +1,13 @@
 {
   "comment": "インストール時に取得する ffmpeg/ffprobe。URL と SHA256 は固定。latest リダイレクトは使わない。",
   "windows-amd64": {
-    "version": "8.1.2",
-    "source": "BtbN/FFmpeg-Builds autobuild-2026-08-21-13-40 GPL static",
+    "version": "9.1",
+    "source": "GyanD/codexffmpeg release 9.1 essentials GPL static",
     "license": "GPL",
     "archives": [
       {
-        "url": "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-08-21-13-40/ffmpeg-n8.1.2-44-g7c533d0f86-win64-gpl-8.1.zip",
-        "sha256": "827762aba79aa27b397a00607b5e2afe717d4d83264aa753085fb7335ea932f0",
+        "url": "https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.zip",
+        "sha256": "b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd",
         "binaries": ["ffmpeg.exe", "ffprobe.exe"]
       }
     ]
