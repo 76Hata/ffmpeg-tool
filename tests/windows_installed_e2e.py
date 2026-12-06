@@ -55,6 +55,9 @@ def run(name, mode, timestamp=False, also=False, source=video, expect_error=Fals
     ui.timestamp_json_var.set(timestamp)
     ui.also_transcribe_var.set(also)
     ui._on_mode_change()
+    if mode == app.MODE_SLIDES:
+        assert (str(ui.model_box['state']) != 'disabled') == also
+        assert (str(ui.language_entry['state']) != 'disabled') == also
     ui.start_btn.invoke()
     deadline = time.monotonic() + 900
     while ui.busy and time.monotonic() < deadline:
@@ -75,11 +78,13 @@ def probe(path):
                             check=True, capture_output=True, text=True)
     return json.loads(result.stdout)['streams']
 
-def transcript(out, timestamp):
-    txt = (out / 'lecture.txt').read_text(encoding='utf-8')
+def transcript(out, timestamp, combined=False):
+    folder = out / 'lecture_lecture' if combined else out
+    txt = (folder / 'lecture.txt').read_text(encoding='utf-8')
     assert txt.strip(), 'empty real transcription'
     if timestamp:
-        data = json.loads((out / 'lecture_lecture' / 'transcript.json').read_text(encoding='utf-8'))
+        json_path = folder / ('transcript.json' if combined else 'lecture.transcript.json')
+        data = json.loads(json_path.read_text(encoding='utf-8'))
         assert data['segments'], data
         assert all(0 <= s['start_time'] <= s['end_time'] <= 10.1 and s['text'].strip()
                    for s in data['segments']), data
@@ -104,16 +109,21 @@ try:
     assert any(s['codec_type'] == 'audio' for s in probe(output / ('lecture.' + ui.audio_fmt_var.get())))
     output = run('plain', app.MODE_TRANSCRIBE)
     transcript(output, False)
-    assert not (output / 'lecture_lecture').exists()
+    assert {p.name for p in output.iterdir()} == {'lecture.txt'}
     output = run('timestamp', app.MODE_TRANSCRIBE, timestamp=True)
     transcript(output, True)
+    assert {p.name for p in output.iterdir()} == {'lecture.txt', 'lecture.transcript.json'}
     output = run('slides', app.MODE_SLIDES)
     slides(output)
-    assert not (output / 'lecture.txt').exists()
-    assert not (output / 'lecture_lecture' / 'transcript.json').exists()
+    assert {p.name for p in output.iterdir()} == {'lecture_lecture'}
+    assert {p.name for p in (output / 'lecture_lecture').iterdir()} == {'images', 'images.json'}
     output = run('combined', app.MODE_SLIDES, also=True)
-    transcript(output, True)
+    transcript(output, True, combined=True)
     slides(output)
+    assert {p.name for p in output.iterdir()} == {'lecture_lecture'}
+    assert {p.name for p in (output / 'lecture_lecture').iterdir()} == {
+        'images', 'images.json', 'lecture.txt', 'transcript.json'
+    }
     broken = rootdir / 'broken.mp4'
     broken.write_bytes(b'not a media file')
     run('failure', app.MODE_RESIZE, source=broken, expect_error=True)

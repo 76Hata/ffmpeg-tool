@@ -42,8 +42,8 @@ def run_lecture_job(input_path: Path, output_dir: Path, options: LectureOptions,
     offset = audio_start - video_start if video and audio else 0.0
     if offset < 0:
         raise JobError('unsupported_audio_offset')
-    target = output_dir / (input_path.stem + '_lecture')
-    if target.exists():
+    target = output_dir / (input_path.stem + '_lecture') if options.capture_slides else output_dir
+    if options.capture_slides and target.exists():
         raise JobError('output_exists')
     temporary = Path(tempfile.mkdtemp(prefix='.' + input_path.stem + '_lecture-', dir=output_dir))
     try:
@@ -64,7 +64,8 @@ def run_lecture_job(input_path: Path, output_dir: Path, options: LectureOptions,
                     raise JobError('invalid_timestamps')
                 segments.append({'id': f't{len(segments)+1:06}', 'start_time': start,
                                  'end_time': end, 'text': segment['text']})
-            transcribe(str(input_path), str(options.output_txt), model_size=options.model_size,
+            txt_path = temporary / options.output_txt.name if options.capture_slides else options.output_txt
+            transcribe(str(input_path), str(txt_path), model_size=options.model_size,
                        language=options.language, progress_cb=progress_cb, cancel=cancel,
                        segment_cb=collect)
         if options.write_transcript_json:
@@ -84,10 +85,15 @@ def run_lecture_job(input_path: Path, output_dir: Path, options: LectureOptions,
             (temporary / 'images.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding='utf-8')
         if cancel:
             cancel.raise_if_cancelled()
-        if target.exists():
-            raise JobError('output_exists')
-        os.rename(temporary, target)
-        return LectureResult(target, target / 'transcript.json' if options.write_transcript_json else None,
+        if options.capture_slides:
+            if target.exists():
+                raise JobError('output_exists')
+            os.rename(temporary, target)
+            transcript_path = target / 'transcript.json' if options.write_transcript_json else None
+        else:
+            transcript_path = output_dir / (input_path.stem + '.transcript.json')
+            os.replace(temporary / 'transcript.json', transcript_path)
+        return LectureResult(target, transcript_path,
                              target / 'images.json' if options.capture_slides else None)
     finally:
         if temporary.exists():
