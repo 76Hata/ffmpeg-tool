@@ -215,12 +215,15 @@ try:
     print('Threshold persistence and real media sensitivity verified', flush=True)
 
     # Audio-less real-structure clip: extract/transcribe skip, slides continue.
+    # Reuse the same white/blue transition that the with-audio lecture fixture uses.
     silent = rootdir / 'silent.mp4'
     subprocess.run([ffmpeg, '-hide_banner', '-loglevel', 'error', '-y',
-                    '-f', 'lavfi', '-i', 'color=c=red:s=640x360:r=10:d=3',
-                    '-f', 'lavfi', '-i', 'color=c=green:s=640x360:r=10:d=3',
+                    '-f', 'lavfi', '-i', 'color=c=white:s=640x360:r=10:d=5',
+                    '-f', 'lavfi', '-i', 'color=c=blue:s=640x360:r=10:d=5',
                     '-filter_complex', '[0:v][1:v]concat=n=2:v=1:a=0[v]',
-                    '-map', '[v]', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', str(silent)], check=True)
+                    '-map', '[v]', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-t', '10',
+                    str(silent)], check=True)
+    select_threshold(3)
     ui._clear_files()
     ui._append_paths([str(silent), str(video)])
     out_skip = rootdir / 'no_audio_batch'
