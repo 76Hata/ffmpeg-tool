@@ -47,10 +47,16 @@ def _times(log: str) -> list[float]:
 
 
 def capture_slides(input_path: Path, output_dir: Path, progress_cb=None,
-                   cancel: CancelToken | None = None, *, threshold: float = 0.05) -> list[dict]:
+                   cancel: CancelToken | None = None, *, threshold: float = 0.05,
+                   output_resolution: tuple[int, int] | None = None) -> list[dict]:
     """全検出候補を保存し、実際に取得したフレームの時刻を返す。"""
     if isinstance(threshold, bool) or not isinstance(threshold, (int, float)) or not math.isfinite(threshold) or not 0 <= threshold <= 1:
         raise ValueError('scene threshold must be a finite number between 0 and 1')
+    if output_resolution is not None and (
+        not isinstance(output_resolution, tuple) or len(output_resolution) != 2
+        or any(type(value) is not int or value <= 0 for value in output_resolution)
+    ):
+        raise ValueError('output resolution must be a pair of positive integers')
     if cancel:
         cancel.raise_if_cancelled()
     ffmpeg = get_ffmpeg_path()
@@ -70,6 +76,10 @@ def capture_slides(input_path: Path, output_dir: Path, progress_cb=None,
         name = f'c{index:06d}'
         image = images / f'{name}.png'
         filt = f'setpts=PTS-STARTPTS,select=gte(t\\,{timestamp:.9f}),showinfo'
+        if output_resolution is not None:
+            width, height = output_resolution
+            filt += (f',scale=w=min(iw\\,{width}):h=min(ih\\,{height})'
+                     ':force_original_aspect_ratio=decrease')
         out = _run(base + ['-an', '-vf', filt, '-frames:v', '1', '-y', str(image)], cancel)
         actual = _times(out)
         if not actual or not image.is_file():

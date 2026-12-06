@@ -11,6 +11,7 @@ class LectureOptions:
     transcribe_enabled: bool = False
     output_txt: Path | None = None
     scene_threshold: float = 0.05
+    output_resolution: tuple[int, int] | None = None
 
 
 @dataclass(frozen=True)

@@ -123,6 +123,7 @@ def _write_settings(data: dict) -> None:
 
 SLIDE_THRESHOLDS = ("0.30", "0.15", "0.10", "0.05", "0.02", "0.01")
 SLIDE_THRESHOLD_DEFAULT = "0.05"
+OUTPUT_RESOLUTIONS = ("original", "1920x1080", "1280x720", "960x540", "640x360")
 SLIDE_SENSITIVITY = {
     LANG_JA: ("低い", "現行の暫定設定", "やや高い", "高い", "非常に高い", "微小な変化も検出対象"),
     LANG_EN: ("Low", "Previous provisional setting", "Moderately high", "High", "Very high", "Detect subtle changes"),
@@ -178,7 +179,9 @@ class VideoToolApp:
         self.lang_var = tk.StringVar(value="ja")
         self.timestamp_json_var = tk.BooleanVar(value=False)
         self.capture_slides_var = tk.BooleanVar(value=False)
-        self.also_transcribe_var = tk.BooleanVar(value=False)
+        self.also_transcribe_var = tk.BooleanVar(value=True)
+        self.output_resolution_var = tk.StringVar(value="original")
+        self.output_resolution_display = tk.StringVar()
         self.scene_threshold_var = tk.StringVar(value=SLIDE_THRESHOLD_DEFAULT)
         self.scene_threshold_display = tk.StringVar()
         self.progress_var = tk.DoubleVar(value=0.0)
@@ -396,6 +399,16 @@ class VideoToolApp:
         self.scene_threshold_box.pack(side="left", padx=8)
         self.scene_threshold_box.bind("<<ComboboxSelected>>", self._on_threshold_selected)
 
+        self.output_resolution_row = ttk.Frame(self.transcribe_frame)
+        self.lbl_output_resolution = ttk.Label(self.output_resolution_row)
+        self.lbl_output_resolution.pack(side="left")
+        self.output_resolution_box = ttk.Combobox(
+            self.output_resolution_row, textvariable=self.output_resolution_display,
+            state="readonly", width=20,
+        )
+        self.output_resolution_box.pack(side="left", padx=8)
+        self.output_resolution_box.bind("<<ComboboxSelected>>", self._on_output_resolution_selected)
+
         self.out_frame = ttk.LabelFrame(self.root)
         self.out_frame.pack(fill="x", **pad)
         ttk.Entry(self.out_frame, textvariable=self.output_var).pack(
@@ -412,6 +425,8 @@ class VideoToolApp:
         self.btn_add_files.pack(side="left")
         self.btn_add_folder = ttk.Button(actions, command=self._add_folder)
         self.btn_add_folder.pack(side="left", padx=6)
+        self.btn_remove_files = ttk.Button(actions, command=self._remove_selected_files)
+        self.btn_remove_files.pack(side="left", padx=(0, 6))
         self.btn_clear = ttk.Button(actions, command=self._clear_files)
         self.btn_clear.pack(side="left")
         ttk.Label(actions, textvariable=self.count_var).pack(side="right")
@@ -463,12 +478,15 @@ class VideoToolApp:
         self.chk_also_transcribe.configure(text=self._("also_transcribe"))
         self.lbl_scene_threshold.configure(text="検出閾値" if lang == LANG_JA else "Detection threshold")
         self._update_threshold_labels()
+        self.lbl_output_resolution.configure(text="出力画像の解像度" if lang == LANG_JA else "Output image resolution")
+        self._update_output_resolution_labels()
         self.out_frame.configure(text=self._("output_folder"))
         self.btn_pick_out.configure(text=self._("pick_folder"))
         self.btn_open_out.configure(text=self._("open_folder"))
         self.btn_add_files.configure(text=self._("add_files"))
         self.btn_add_folder.configure(text=self._("add_folder"))
         self.btn_clear.configure(text=self._("clear_list"))
+        self.btn_remove_files.configure(text="ファイルを削除" if lang == LANG_JA else "Remove files")
         headings = {
             "no": "col_no",
             "name": "col_name",
@@ -567,6 +585,8 @@ class VideoToolApp:
         self.timestamp_json_var.set(bool(data.get("timestamp_json", False)))
         self.capture_slides_var.set(bool(data.get("capture_slides", False)))
         self.scene_threshold_var.set(_threshold_value(data.get("scene_threshold")))
+        resolution = data.get("output_resolution", "original")
+        self.output_resolution_var.set(resolution if resolution in OUTPUT_RESOLUTIONS else "original")
         files_dir = str(data.get("last_files_dir") or "").strip()
         if files_dir and Path(files_dir).is_dir():
             self.last_files_dir = files_dir
@@ -592,6 +612,7 @@ class VideoToolApp:
             "timestamp_json": bool(self.timestamp_json_var.get()),
             "capture_slides": bool(self.capture_slides_var.get()),
             "scene_threshold": float(_threshold_value(self.scene_threshold_var.get())),
+            "output_resolution": self.output_resolution_var.get(),
             "last_files_dir": self.last_files_dir,
             "last_folder_dir": self.last_folder_dir,
             "geometry": self.root.geometry(),
@@ -628,6 +649,7 @@ class VideoToolApp:
             self.timestamp_json_var,
             self.capture_slides_var,
             self.scene_threshold_var,
+            self.output_resolution_var,
         ):
             var.trace_add("write", self._schedule_save)
 
@@ -704,9 +726,11 @@ class VideoToolApp:
             self.chk_timestamp_json.pack_forget()
             self.chk_also_transcribe.pack_forget()
             self.threshold_row.pack_forget()
+            self.output_resolution_row.pack_forget()
             if mode == MODE_SLIDES:
                 self.chk_also_transcribe.pack(side="left")
                 self.threshold_row.pack(fill="x", padx=8, pady=4)
+                self.output_resolution_row.pack(fill="x", padx=8, pady=4)
             else:
                 self.chk_timestamp_json.pack(side="left", padx=(0, 12))
             self._update_transcribe_controls()
@@ -724,6 +748,18 @@ class VideoToolApp:
         index = self.scene_threshold_box.current()
         if 0 <= index < len(SLIDE_THRESHOLDS):
             self.scene_threshold_var.set(SLIDE_THRESHOLDS[index])
+
+    def _update_output_resolution_labels(self) -> None:
+        labels = (("オリジナル" if self.ui_lang == LANG_JA else "Original"),
+                  "1920 × 1080", "1280 × 720", "960 × 540", "640 × 360")
+        self.output_resolution_box.configure(values=labels)
+        value = self.output_resolution_var.get()
+        self.output_resolution_box.current(OUTPUT_RESOLUTIONS.index(value) if value in OUTPUT_RESOLUTIONS else 0)
+
+    def _on_output_resolution_selected(self, _event=None) -> None:
+        index = self.output_resolution_box.current()
+        if 0 <= index < len(OUTPUT_RESOLUTIONS):
+            self.output_resolution_var.set(OUTPUT_RESOLUTIONS[index])
 
     def _update_transcribe_controls(self) -> None:
         enabled = normalize_mode(self.mode_var.get()) != MODE_SLIDES or self.also_transcribe_var.get()
@@ -805,6 +841,14 @@ class VideoToolApp:
         else:
             self.status_var.set(self._(empty_key))
 
+    def _remove_selected_files(self) -> None:
+        if self.busy:
+            return
+        selected = {int(iid) for iid in self.tree.selection()}
+        if selected:
+            self.files = [item for index, item in enumerate(self.files) if index not in selected]
+            self._refresh_table()
+
     def _clear_files(self) -> None:
         if self.busy:
             return
@@ -863,7 +907,9 @@ class VideoToolApp:
                 "timestamp_json": bool(self.timestamp_json_var.get()) if mode == MODE_TRANSCRIBE else bool(self.also_transcribe_var.get()),
                 "capture_slides": mode == MODE_SLIDES,
                 "scene_threshold": float(_threshold_value(self.scene_threshold_var.get())),
-                "transcribe_enabled": mode == MODE_TRANSCRIBE or bool(self.also_transcribe_var.get())}
+                "transcribe_enabled": mode == MODE_TRANSCRIBE or bool(self.also_transcribe_var.get()),
+                "output_resolution": (tuple(map(int, self.output_resolution_var.get().split("x")))
+                                      if self.output_resolution_var.get() in OUTPUT_RESOLUTIONS[1:] else None)}
 
     def _set_item_message(self, item: FileItem, key: str = "", **kwargs) -> None:
         item.message_key = key
@@ -1014,6 +1060,7 @@ class VideoToolApp:
                                     write_transcript_json=params["timestamp_json"],
                                     capture_slides=params["capture_slides"],
                                     scene_threshold=params["scene_threshold"],
+                                    output_resolution=params["output_resolution"],
                                     model_size=params["model"],
                                     language=params.get("language") or None,
                                     transcribe_enabled=params["transcribe_enabled"],

@@ -42,6 +42,11 @@ messagebox.showwarning = fail_dialog
 messagebox.showinfo = fail_dialog
 root = tk.Tk()
 ui = app.VideoToolApp(root)
+assert not ui.timestamp_json_var.get()
+assert ui.also_transcribe_var.get()
+assert ui.output_resolution_var.get() == 'original'
+assert ui.output_resolution_box.current() == 0
+assert len(ui.output_resolution_box['values']) == 5
 assert ui.scene_threshold_var.get() == '0.05'
 assert ui.scene_threshold_box.current() == 3
 assert len(ui.scene_threshold_box['values']) == 6
@@ -49,17 +54,42 @@ for index, threshold in enumerate(('0.30', '0.15', '0.10', '0.05', '0.02', '0.01
     assert threshold in ui.scene_threshold_box['values'][index]
 
 def select_threshold(index):
+    root.update()
     ui.scene_threshold_box.current(index)
     ui.scene_threshold_box.event_generate('<<ComboboxSelected>>')
     root.update()
     assert ui.scene_threshold_var.get() == app.SLIDE_THRESHOLDS[index]
 
+def select_resolution(index, value):
+    root.update()
+    ui.output_resolution_box.current(index)
+    ui.output_resolution_box.event_generate('<<ComboboxSelected>>')
+    root.update()
+    assert ui.output_resolution_var.get() == value
+
+# Removing selected rows must not delete their original files or other rows.
+second_video = rootdir / 'second.mp4'
+second_video.write_bytes(video.read_bytes())
+ui._append_paths([str(video), str(second_video)])
+assert len(ui.files) == 2
+ui.tree.selection_set(ui.tree.get_children()[0])
+ui.btn_remove_files.invoke()
+root.update()
+assert len(ui.files) == 1 and Path(ui.files[0].path) == second_video
+assert video.is_file() and second_video.is_file()
+ui._clear_files()
+
 # Exercise the actual selection event, durable settings and a fresh application instance.
 select_threshold(5)
+select_resolution(4, '640x360')
 ui._on_close()
 assert json.loads((rootdir / 'settings.json').read_text(encoding='utf-8'))['scene_threshold'] == 0.01
+assert json.loads((rootdir / 'settings.json').read_text(encoding='utf-8'))['output_resolution'] == '640x360'
 root = tk.Tk()
 ui = app.VideoToolApp(root)
+assert ui.output_resolution_var.get() == '640x360'
+assert ui.output_resolution_box.current() == 4
+select_resolution(0, 'original')
 assert ui.scene_threshold_var.get() == '0.01'
 assert ui.scene_threshold_box.current() == 5
 select_threshold(3)
@@ -112,9 +142,10 @@ def transcript(out, timestamp, combined=False):
         assert all(0 <= s['start_time'] <= s['end_time'] <= 10.1 and s['text'].strip()
                    for s in data['segments']), data
 
-def slides(out, stem='lecture'):
+def slides(out, stem='lecture', dimensions=(640, 360), resolution=None):
     folder = out / f'{stem}_lecture'
     data = json.loads((folder / 'images.json').read_text(encoding='utf-8'))
+    assert data['output_resolution'] == resolution, data
     candidates = data['candidates']
     assert len(candidates) >= 2, candidates
     if stem == 'lecture':
@@ -123,7 +154,7 @@ def slides(out, stem='lecture'):
         image = folder / c['file']
         assert image.is_file()
         stream = probe(image)[0]
-        assert (stream['width'], stream['height']) == (640, 360), stream
+        assert (stream['width'], stream['height']) == dimensions, stream
     return data
 
 try:
@@ -149,6 +180,20 @@ try:
     assert {p.name for p in (output / 'lecture_lecture').iterdir()} == {
         'images', 'images.json', 'lecture.txt', 'transcript.json'
     }
+    # A larger requested bound must not enlarge a 640x360 source.
+    select_resolution(1, '1920x1080')
+    slides(run('no_upscale', app.MODE_SLIDES), resolution=[1920, 1080])
+    # 4:3 content is fitted inside the selected 16:9 bound without distortion.
+    four_by_three = rootdir / 'four_by_three.mp4'
+    subprocess.run([ffmpeg, '-hide_banner', '-loglevel', 'error', '-y',
+                    '-f', 'lavfi', '-i', 'color=c=white:s=800x600:r=10:d=2',
+                    '-f', 'lavfi', '-i', 'color=c=blue:s=800x600:r=10:d=2',
+                    '-filter_complex', '[0:v][1:v]concat=n=2:v=1:a=0[v]',
+                    '-map', '[v]', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', str(four_by_three)], check=True)
+    select_resolution(4, '640x360')
+    slides(run('four_by_three', app.MODE_SLIDES, source=four_by_three),
+           'four_by_three', dimensions=(480, 360), resolution=[640, 360])
+    select_resolution(0, 'original')
     # The mid-gray transition is below 0.30 but above 0.01; the white
     # transition is large. Both runs use the same real video and GUI path.
     subtle = rootdir / 'subtle.mp4'

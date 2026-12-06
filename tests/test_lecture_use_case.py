@@ -145,3 +145,46 @@ def test_capture_threshold_is_in_ffmpeg_filter(tmp_path, monkeypatch):
     monkeypatch.setattr('lib.lecture.capture._run', run)
     capture_slides(tmp_path / 'video.mp4', tmp_path, threshold=0.02)
     assert 'gt(scene\\,0.02)' in commands[0][commands[0].index('-vf') + 1]
+
+
+@pytest.mark.parametrize('resolution', [None, (1920, 1080), (1280, 720), (960, 540), (640, 360)])
+def test_capture_resolution_passed_and_recorded(tmp_path, monkeypatch, resolution):
+    src = tmp_path / 'video.mp4'
+    src.write_bytes(b'video')
+    monkeypatch.setattr('lib.lecture.use_case.probe_video', lambda _: {'format': {'duration': '10'}, 'streams': [{'codec_type': 'video'}]})
+    seen = []
+    def capture(source, directory, **kwargs):
+        seen.append(kwargs['output_resolution'])
+        return [{'id': 'c000001', 'start_time': 0., 'capture_time': 0., 'file': 'images/c000001.png'}]
+    monkeypatch.setattr('lib.lecture.use_case.capture_slides', capture)
+    result = run_lecture_job(src, tmp_path, LectureOptions(False, True, output_resolution=resolution))
+    doc = json.loads(result.images_json.read_text(encoding='utf-8'))
+    assert seen == [resolution]
+    assert doc['output_resolution'] == (list(resolution) if resolution else None)
+
+
+def test_save_scale_does_not_change_detection_filter(tmp_path, monkeypatch):
+    from lib.lecture.capture import capture_slides
+    commands = []
+    monkeypatch.setattr('lib.lecture.capture.get_ffmpeg_path', lambda: 'ffmpeg')
+    def run(cmd, cancel):
+        commands.append(cmd)
+        if str(cmd[-1]).endswith('.png'):
+            Path(cmd[-1]).write_bytes(b'png')
+        return 'n: 0 pts: 0 pts_time:0'
+    monkeypatch.setattr('lib.lecture.capture._run', run)
+    capture_slides(tmp_path / 'video.mp4', tmp_path, output_resolution=(640, 360))
+    detect = commands[0][commands[0].index('-vf') + 1]
+    save = commands[1][commands[1].index('-vf') + 1]
+    assert 'scale=320:-2' in detect
+    assert '640' not in detect
+    assert 'min(iw\\,640)' in save and 'min(ih\\,360)' in save
+    assert 'force_original_aspect_ratio=decrease' in save
+
+
+@pytest.mark.parametrize('resolution', [(0, 360), (-1, 360), (640, 0), (True, 360), (640,), '640x360'])
+def test_invalid_resolution_rejected_before_ffmpeg(tmp_path, monkeypatch, resolution):
+    from lib.lecture.capture import capture_slides
+    monkeypatch.setattr('lib.lecture.capture.get_ffmpeg_path', lambda: pytest.fail('invalid value invoked ffmpeg'))
+    with pytest.raises(ValueError):
+        capture_slides(tmp_path / 'video.mp4', tmp_path, output_resolution=resolution)
