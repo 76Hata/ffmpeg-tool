@@ -134,6 +134,28 @@ class TranscribeUIE2ETests(unittest.TestCase):
         self.assertEqual(args[2].output_txt, self.tmp_path / "sample.txt")
         self.assertIsNotNone(kwargs["cancel"])
 
+    def test_threshold_selection_is_saved_restored_and_forwarded(self) -> None:
+        self.assertEqual(self.app.scene_threshold_var.get(), "0.05")
+        self.app.mode_var.set(MODE_SLIDES)
+        self.app._on_mode_change()
+        self.app.ui_lang = LANG_JA
+        self.app._apply_ui_text()
+        labels = self.app.scene_threshold_box.cget("values")
+        self.assertEqual(len(labels), 6)
+        self.assertIn("微小な変化も検出対象", labels[-1])
+        self.app.scene_threshold_box.current(4)
+        self.app._on_threshold_selected()
+        self.assertEqual(self.app._collect_settings()["scene_threshold"], 0.02)
+        with patch("lib.lecture.use_case.run_lecture_job") as run:
+            self._start_and_wait()
+        self.assertEqual(run.call_args.args[2].scene_threshold, 0.02)
+        self.app._apply_settings({"scene_threshold": 0.10})
+        self.app._apply_ui_text()
+        self.assertEqual(self.app.scene_threshold_var.get(), "0.10")
+        self.assertTrue(self.app.scene_threshold_display.get().startswith("0.10"))
+        self.app._apply_settings({"scene_threshold": "invalid"})
+        self.assertEqual(self.app.scene_threshold_var.get(), "0.05")
+
     def test_slide_only_disables_transcription_controls(self) -> None:
         self.app.mode_var.set(MODE_SLIDES)
         self.app._on_mode_change()

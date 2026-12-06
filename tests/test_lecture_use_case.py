@@ -103,3 +103,45 @@ def test_combined_failure_leaves_no_transcript_outside_lecture(tmp_path, monkeyp
         run_lecture_job(src, tmp_path, LectureOptions(True, True, transcribe_enabled=True, output_txt=tmp_path / 'video.txt'))
     assert not (tmp_path / 'video.txt').exists()
     assert not (tmp_path / 'video_lecture').exists()
+
+
+@pytest.mark.parametrize('threshold', [0.30, 0.15, 0.10, 0.05, 0.02, 0.01])
+def test_capture_threshold_passed_and_recorded(tmp_path, monkeypatch, threshold):
+    src = tmp_path / 'video.mp4'
+    src.write_bytes(b'video')
+    monkeypatch.setattr('lib.lecture.use_case.probe_video', lambda _: {'format': {'duration': '10'}, 'streams': [{'codec_type': 'video'}]})
+    passed = []
+    def capture(source, directory, **kwargs):
+        passed.append(kwargs['threshold'])
+        return [{'id': 'c000001', 'start_time': 0., 'capture_time': 0., 'file': 'images/c000001.png'}]
+    monkeypatch.setattr('lib.lecture.use_case.capture_slides', capture)
+    result = run_lecture_job(src, tmp_path, LectureOptions(False, True, scene_threshold=threshold))
+    doc = json.loads(result.images_json.read_text(encoding='utf-8'))
+    assert passed == [threshold]
+    assert doc['detector']['parameters']['threshold'] == threshold
+
+
+def test_default_capture_threshold():
+    assert LectureOptions(False, True).scene_threshold == 0.05
+
+
+@pytest.mark.parametrize('threshold', [float('nan'), float('inf'), -0.1, 1.1, '0.05', True])
+def test_capture_rejects_invalid_threshold_before_invoking_ffmpeg(tmp_path, monkeypatch, threshold):
+    from lib.lecture.capture import capture_slides
+    monkeypatch.setattr('lib.lecture.capture.get_ffmpeg_path', lambda: pytest.fail('invalid value invoked ffmpeg'))
+    with pytest.raises(ValueError):
+        capture_slides(tmp_path / 'video.mp4', tmp_path, threshold=threshold)
+
+
+def test_capture_threshold_is_in_ffmpeg_filter(tmp_path, monkeypatch):
+    from lib.lecture.capture import capture_slides
+    commands = []
+    monkeypatch.setattr('lib.lecture.capture.get_ffmpeg_path', lambda: 'ffmpeg')
+    def run(cmd, cancel):
+        commands.append(cmd)
+        if str(cmd[-1]).endswith('.png'):
+            Path(cmd[-1]).write_bytes(b'png')
+        return 'n: 0 pts: 0 pts_time:0'
+    monkeypatch.setattr('lib.lecture.capture._run', run)
+    capture_slides(tmp_path / 'video.mp4', tmp_path, threshold=0.02)
+    assert 'gt(scene\\,0.02)' in commands[0][commands[0].index('-vf') + 1]

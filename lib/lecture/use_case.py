@@ -73,13 +73,14 @@ def run_lecture_job(input_path: Path, output_dir: Path, options: LectureOptions,
                           'time_origin': 'video_start' if video else 'audio_start', 'segments': segments}
             (temporary / 'transcript.json').write_text(json.dumps(transcript, ensure_ascii=False, indent=2), encoding='utf-8')
         if options.capture_slides:
-            candidates = capture_slides(input_path, temporary, progress_cb=progress_cb, cancel=cancel)
+            candidates = capture_slides(input_path, temporary, progress_cb=progress_cb, cancel=cancel,
+                                        threshold=options.scene_threshold)
             starts = [float(c['start_time']) for c in candidates]
             if any(not math.isfinite(t) or t < 0 or t >= duration for t in starts) or starts != sorted(set(starts)):
                 raise JobError('invalid_timestamps')
             manifest = {'schema_version': '1.0', 'source': dict(source, duration=duration),
                         'time_unit': 'seconds', 'time_origin': 'video_start',
-                        'detector': {'name': 'ffmpeg', 'parameters': {'threshold': 0.15}},
+                        'detector': {'name': 'ffmpeg', 'parameters': {'threshold': options.scene_threshold}},
                         'candidates': candidates,
                         'selected': [{'candidate_id': c['id'], 'start_time': c['start_time']} for c in candidates]}
             (temporary / 'images.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding='utf-8')

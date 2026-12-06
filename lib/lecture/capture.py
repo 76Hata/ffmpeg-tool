@@ -47,14 +47,16 @@ def _times(log: str) -> list[float]:
 
 
 def capture_slides(input_path: Path, output_dir: Path, progress_cb=None,
-                   cancel: CancelToken | None = None) -> list[dict]:
+                   cancel: CancelToken | None = None, *, threshold: float = 0.05) -> list[dict]:
     """全検出候補を保存し、実際に取得したフレームの時刻を返す。"""
+    if isinstance(threshold, bool) or not isinstance(threshold, (int, float)) or not math.isfinite(threshold) or not 0 <= threshold <= 1:
+        raise ValueError('scene threshold must be a finite number between 0 and 1')
     if cancel:
         cancel.raise_if_cancelled()
     ffmpeg = get_ffmpeg_path()
     base = [ffmpeg, '-hide_banner', '-nostdin', '-loglevel', 'info', '-i', str(input_path)]
     # 時刻は固定 FPS ではなくデコードされた動画フレームの PTS に基づく。
-    detect_filter = 'setpts=PTS-STARTPTS,scale=320:-2,select=eq(n\\,0)+gt(scene\\,0.15),showinfo'
+    detect_filter = f'setpts=PTS-STARTPTS,scale=320:-2,select=eq(n\\,0)+gt(scene\\,{threshold}),showinfo'
     log = _run(base + ['-an', '-vf', detect_filter, '-fps_mode', 'passthrough', '-f', 'null', '-'], cancel)
     times = sorted(set(_times(log)))
     if not times:

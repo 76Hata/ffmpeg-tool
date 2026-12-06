@@ -121,6 +121,24 @@ def _write_settings(data: dict) -> None:
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
+SLIDE_THRESHOLDS = ("0.30", "0.15", "0.10", "0.05", "0.02", "0.01")
+SLIDE_THRESHOLD_DEFAULT = "0.05"
+SLIDE_SENSITIVITY = {
+    LANG_JA: ("低い", "現行の暫定設定", "やや高い", "高い", "非常に高い", "微小な変化も検出対象"),
+    LANG_EN: ("Low", "Previous provisional setting", "Moderately high", "High", "Very high", "Detect subtle changes"),
+}
+
+
+def _threshold_value(value: object) -> str:
+    try:
+        formatted = f"{float(value):.2f}"
+        if float(value) == float(formatted) and formatted in SLIDE_THRESHOLDS:
+            return formatted
+    except (TypeError, ValueError, OverflowError):
+        pass
+    return SLIDE_THRESHOLD_DEFAULT
+
+
 class VideoToolApp:
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
@@ -161,6 +179,8 @@ class VideoToolApp:
         self.timestamp_json_var = tk.BooleanVar(value=False)
         self.capture_slides_var = tk.BooleanVar(value=False)
         self.also_transcribe_var = tk.BooleanVar(value=False)
+        self.scene_threshold_var = tk.StringVar(value=SLIDE_THRESHOLD_DEFAULT)
+        self.scene_threshold_display = tk.StringVar()
         self.progress_var = tk.DoubleVar(value=0.0)
         self.status_var = tk.StringVar()
         self.count_var = tk.StringVar()
@@ -366,6 +386,16 @@ class VideoToolApp:
             extra, variable=self.also_transcribe_var, command=self._update_transcribe_controls
         )
 
+        self.threshold_row = ttk.Frame(self.transcribe_frame)
+        self.lbl_scene_threshold = ttk.Label(self.threshold_row)
+        self.lbl_scene_threshold.pack(side="left")
+        self.scene_threshold_box = ttk.Combobox(
+            self.threshold_row, textvariable=self.scene_threshold_display,
+            state="readonly", width=32,
+        )
+        self.scene_threshold_box.pack(side="left", padx=8)
+        self.scene_threshold_box.bind("<<ComboboxSelected>>", self._on_threshold_selected)
+
         self.out_frame = ttk.LabelFrame(self.root)
         self.out_frame.pack(fill="x", **pad)
         ttk.Entry(self.out_frame, textvariable=self.output_var).pack(
@@ -431,6 +461,8 @@ class VideoToolApp:
         self.lbl_whisper_lang.configure(text=self._("whisper_lang"))
         self.chk_timestamp_json.configure(text=self._("timestamp_json"))
         self.chk_also_transcribe.configure(text=self._("also_transcribe"))
+        self.lbl_scene_threshold.configure(text="検出閾値" if lang == LANG_JA else "Detection threshold")
+        self._update_threshold_labels()
         self.out_frame.configure(text=self._("output_folder"))
         self.btn_pick_out.configure(text=self._("pick_folder"))
         self.btn_open_out.configure(text=self._("open_folder"))
@@ -534,6 +566,7 @@ class VideoToolApp:
             self.lang_var.set(str(data.get("language") or ""))
         self.timestamp_json_var.set(bool(data.get("timestamp_json", False)))
         self.capture_slides_var.set(bool(data.get("capture_slides", False)))
+        self.scene_threshold_var.set(_threshold_value(data.get("scene_threshold")))
         files_dir = str(data.get("last_files_dir") or "").strip()
         if files_dir and Path(files_dir).is_dir():
             self.last_files_dir = files_dir
@@ -558,6 +591,7 @@ class VideoToolApp:
             "language": self.lang_var.get(),
             "timestamp_json": bool(self.timestamp_json_var.get()),
             "capture_slides": bool(self.capture_slides_var.get()),
+            "scene_threshold": float(_threshold_value(self.scene_threshold_var.get())),
             "last_files_dir": self.last_files_dir,
             "last_folder_dir": self.last_folder_dir,
             "geometry": self.root.geometry(),
@@ -593,6 +627,7 @@ class VideoToolApp:
             self.lang_var,
             self.timestamp_json_var,
             self.capture_slides_var,
+            self.scene_threshold_var,
         ):
             var.trace_add("write", self._schedule_save)
 
@@ -668,11 +703,27 @@ class VideoToolApp:
             self.transcribe_frame.pack(fill="x")
             self.chk_timestamp_json.pack_forget()
             self.chk_also_transcribe.pack_forget()
+            self.threshold_row.pack_forget()
             if mode == MODE_SLIDES:
                 self.chk_also_transcribe.pack(side="left")
+                self.threshold_row.pack(fill="x", padx=8, pady=4)
             else:
                 self.chk_timestamp_json.pack(side="left", padx=(0, 12))
             self._update_transcribe_controls()
+
+    def _update_threshold_labels(self) -> None:
+        labels = tuple(
+            f"{value} - {description}"
+            for value, description in zip(SLIDE_THRESHOLDS, SLIDE_SENSITIVITY[self.ui_lang])
+        )
+        self.scene_threshold_box.configure(values=labels)
+        index = SLIDE_THRESHOLDS.index(_threshold_value(self.scene_threshold_var.get()))
+        self.scene_threshold_box.current(index)
+
+    def _on_threshold_selected(self, _event=None) -> None:
+        index = self.scene_threshold_box.current()
+        if 0 <= index < len(SLIDE_THRESHOLDS):
+            self.scene_threshold_var.set(SLIDE_THRESHOLDS[index])
 
     def _update_transcribe_controls(self) -> None:
         enabled = normalize_mode(self.mode_var.get()) != MODE_SLIDES or self.also_transcribe_var.get()
@@ -811,6 +862,7 @@ class VideoToolApp:
         return {"model": self.model_var.get(), "language": self.lang_var.get().strip(),
                 "timestamp_json": bool(self.timestamp_json_var.get()) if mode == MODE_TRANSCRIBE else bool(self.also_transcribe_var.get()),
                 "capture_slides": mode == MODE_SLIDES,
+                "scene_threshold": float(_threshold_value(self.scene_threshold_var.get())),
                 "transcribe_enabled": mode == MODE_TRANSCRIBE or bool(self.also_transcribe_var.get())}
 
     def _set_item_message(self, item: FileItem, key: str = "", **kwargs) -> None:
@@ -961,6 +1013,7 @@ class VideoToolApp:
                                 LectureOptions(
                                     write_transcript_json=params["timestamp_json"],
                                     capture_slides=params["capture_slides"],
+                                    scene_threshold=params["scene_threshold"],
                                     model_size=params["model"],
                                     language=params.get("language") or None,
                                     transcribe_enabled=params["transcribe_enabled"],

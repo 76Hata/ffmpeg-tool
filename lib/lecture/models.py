@@ -10,6 +10,7 @@ class LectureOptions:
     language: str | None = None
     transcribe_enabled: bool = False
     output_txt: Path | None = None
+    scene_threshold: float = 0.05
 
 
 @dataclass(frozen=True)
