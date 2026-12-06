@@ -19,7 +19,7 @@
 - `python -m pytest -q --ignore=tests/test_e2e_app.py`: 23 passed、1 skipped。
 - `python -m compileall -q app.py lib tests && ruff check app.py lib tests`: 成功。
 - `python -m pytest -q`: この Linux 環境では tkinter 不在で収集不可。Windows インストーラー E2E で GUI を検証する。
-- Windows E2E: GitHub Actions の Release installers ワークフローで本変更コミットを実行する。結果は Actions の実行ログを参照。
+- Windows E2E: GitHub Actions run 47646844763、コミット 5c2e0df のインストーラーで成功。通常・スライド単独・同時実行の出力配置と成果物、および既存モードを確認。
 - 76hata マシンでの実講義動画、ブラウザからの artifact 取得は未検証。
 
 ## 想定反論
