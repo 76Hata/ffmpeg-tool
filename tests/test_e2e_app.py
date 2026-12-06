@@ -156,7 +156,40 @@ class TranscribeUIE2ETests(unittest.TestCase):
         self.app._apply_settings({"scene_threshold": "invalid"})
         self.assertEqual(self.app.scene_threshold_var.get(), "0.05")
 
+    def test_resolution_defaults_restores_and_forwards(self) -> None:
+        self.assertFalse(self.app.timestamp_json_var.get())
+        self.assertTrue(self.app.also_transcribe_var.get())
+        self.assertEqual(self.app.output_resolution_var.get(), "original")
+        self.app.mode_var.set(MODE_SLIDES)
+        self.app._on_mode_change()
+        self.assertEqual(len(self.app.output_resolution_box.cget("values")), 5)
+        self.app.output_resolution_box.current(2)
+        self.app._on_output_resolution_selected()
+        self.assertEqual(self.app._collect_settings()["output_resolution"], "1280x720")
+        with patch("lib.lecture.use_case.run_lecture_job") as run:
+            self._start_and_wait()
+        self.assertEqual(run.call_args.args[2].output_resolution, (1280, 720))
+        self.app._apply_settings({"output_resolution": "640x360", "timestamp_json": True})
+        self.app._apply_ui_text()
+        self.assertEqual(self.app.output_resolution_var.get(), "640x360")
+        self.assertTrue(self.app.timestamp_json_var.get())
+        self.app._apply_settings({"output_resolution": "invalid"})
+        self.assertEqual(self.app.output_resolution_var.get(), "original")
+
+    def test_remove_selected_files_does_not_delete_disk_and_blocks_while_busy(self) -> None:
+        source = self.tmp_path / "sample.mp4"
+        source.write_bytes(b"source")
+        self.app.tree.selection_set("0")
+        self.app.busy = True
+        self.app.btn_remove_files.invoke()
+        self.assertEqual(len(self.app.files), 1)
+        self.app.busy = False
+        self.app.btn_remove_files.invoke()
+        self.assertEqual(self.app.files, [])
+        self.assertEqual(source.read_bytes(), b"source")
+
     def test_slide_only_disables_transcription_controls(self) -> None:
+        self.app.also_transcribe_var.set(False)
         self.app.mode_var.set(MODE_SLIDES)
         self.app._on_mode_change()
         self.assertEqual(str(self.app.model_box.cget("state")), "disabled")
