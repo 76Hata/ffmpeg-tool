@@ -14,7 +14,7 @@
 
 - `python -m pytest -q --ignore=tests/test_e2e_app.py`: 37 passed、1 skipped。
 - `python -m compileall -q app.py lib tests && ruff check app.py lib tests`: 成功。
-- Windows 配布物の E2E は Actions の結果を参照。実講義動画と 76hata マシンでの検出精度・処理時間は未検証。
+- Windows 配布物の E2E は Actions run 47648260744、コミット 4056092 で成功。実講義動画と 76hata マシンでの検出精度・処理時間は未検証。
 
 ## 想定反論
 
