@@ -45,6 +45,7 @@ from lib.i18n import (
 from lib.lecture.workspace import partial_dir_for
 from lib.paths import get_settings_path
 from lib.transcriber import DEFAULT_MODEL, MODEL_SIZES, transcribe
+from lib.version import app_title, app_version
 from lib.video_processor import AUDIO_FORMATS, SUPPORTED_VIDEO_EXTS, extract_audio, resize_video
 
 
@@ -144,7 +145,8 @@ def _threshold_value(value: object) -> str:
 class VideoToolApp:
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
-        self.root.title("VideoTool")
+        self.version = app_version()
+        self.root.title(app_title(self.version))
         self.root.geometry("980x780")
         self.root.minsize(820, 640)
         if sys.platform == "win32":
@@ -533,6 +535,8 @@ class VideoToolApp:
         frame = ttk.Frame(win, padding=16)
         frame.pack(fill="both", expand=True)
         ttk.Label(frame, text=self._("author_title"), font=("", 12, "bold")).pack(anchor="w")
+        if self.version:
+            ttk.Label(frame, text=self._("version", version=self.version)).pack(anchor="w", pady=(8, 0))
         ttk.Label(frame, text=self._("created_by")).pack(anchor="w", pady=(8, 12))
         ttk.Label(frame, text=self._("github")).pack(anchor="w")
         for label, url in AUTHOR_LINKS:

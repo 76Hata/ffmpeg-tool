@@ -43,3 +43,7 @@ GitLab の `76Hata/ffmpeg-tool` では、`ka-vps-runner` をプロジェクト�
 マージリクエストのパイプラインは、マージ元ブランチの `.gitlab-ci.yml` を使う。このファイルを含むブランチから作成する。
 
 `private` と `main` は履歴を共有しない（上記の運用）。GitHub 側の作業ブランチの変更を `private` へ取り込むときは、`main` から分かれたコミットを `private` から作ったブランチへ cherry-pick し、そのブランチから `private` へのマージリクエストを作る。
+
+## リリースの版数
+
+版数の正本は `VERSION` だけで、タグは `v<VERSION>`、GitHub Releases のタイトルは `VideoTool <VERSION>` にする。タグの push で動く `release-installers` ワークフローは、タグが `v<VERSION>` と違えばビルドせずに失敗する。画面・インストーラーへの反映は [version-display.md](version-display.md) に書く。
