@@ -33,3 +33,13 @@ gh auth login
 glab auth login
 .\scripts\git-create-remotes.ps1
 ```
+
+## GitLab のマージリクエストのチェック
+
+`.gitlab-ci.yml` は、マージリクエストと `private`・`main` への push で、変更されたファイルの構文チェック（Python・Shell・JSON・TOML）と Ruff の静的解析を実行する。実行先は VPS の Runner `ka-vps-runner`（tag `ka-vps`）だけで、テストの実行とインストーラーのビルドは行わない。Windows 配布物の検証は GitHub Actions が受け持つ。
+
+GitLab の `76Hata/ffmpeg-tool` では、`ka-vps-runner` をプロジェクトに有効化し、Settings > Merge requests の「Pipelines must succeed」を有効にしている。チェックが成功しないマージリクエストはマージできない。別のプロジェクトで同じチェックを使うときは、同じ 2 つを設定する。
+
+マージリクエストのパイプラインは、マージ元ブランチの `.gitlab-ci.yml` を使う。このファイルを含むブランチから作成する。
+
+`private` と `main` は履歴を共有しない（上記の運用）。GitHub 側の作業ブランチの変更を `private` へ取り込むときは、`main` から分かれたコミットを `private` から作ったブランチへ cherry-pick し、そのブランチから `private` へのマージリクエストを作る。
