@@ -42,6 +42,28 @@ messagebox.showwarning = fail_dialog
 messagebox.showinfo = fail_dialog
 root = tk.Tk()
 ui = app.VideoToolApp(root)
+# The installed VERSION file is the only source of the version shown in the title and the About dialog.
+expected_version = os.environ['VIDEOTOOL_EXPECTED_VERSION']
+assert (Path(os.environ['VIDEOTOOL_HOME']) / 'VERSION').read_text(encoding='utf-8').strip() == expected_version
+assert root.title() == f'VideoTool v{expected_version}', root.title()
+
+def dialog_labels():
+    labels, stack = [], [w for w in root.winfo_children() if isinstance(w, tk.Toplevel)]
+    while stack:
+        widget = stack.pop()
+        stack.extend(widget.winfo_children())
+        if widget.winfo_class() in ('TLabel', 'Label'):
+            labels.append(str(widget.cget('text')))
+    return labels
+
+ui._show_author()
+root.update()
+about = dialog_labels()
+assert any(f'v{expected_version}' in text for text in about), about
+for widget in [w for w in root.winfo_children() if isinstance(w, tk.Toplevel)]:
+    widget.destroy()
+root.update()
+print(f'Title bar and About dialog show v{expected_version} from the installed VERSION', flush=True)
 assert not ui.timestamp_json_var.get()
 assert ui.also_transcribe_var.get()
 assert ui.output_resolution_var.get() == 'original'

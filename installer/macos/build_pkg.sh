@@ -21,7 +21,11 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$ROOT/installer/macos/VideoTool" "$APP/Contents/MacOS/VideoTool"
 chmod +x "$APP/Contents/MacOS/VideoTool"
-sed "s/1.0.0/${VERSION}/g" "$ROOT/installer/macos/Info.plist" > "$APP/Contents/Info.plist"
+sed "s/@VERSION@/${VERSION}/g" "$ROOT/installer/macos/Info.plist" > "$APP/Contents/Info.plist"
+if grep -q "@VERSION@" "$APP/Contents/Info.plist"; then
+  echo "Info.plist still contains @VERSION@" >&2
+  exit 1
+fi
 
 # ペイロードを Resources へ。runtime はシンボリックリンクではなく実体。
 rsync -a --delete "$PAYLOAD/" "$APP/Contents/Resources/"

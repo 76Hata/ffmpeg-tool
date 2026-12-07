@@ -1,6 +1,6 @@
 #define MyAppName "VideoTool"
 #ifndef MyAppVersion
-#define MyAppVersion "1.0.0"
+#error MyAppVersion is not defined. Build with installer\windows\build.ps1, which passes the contents of VERSION.
 #endif
 #define MyAppPublisher "ffmpeg-tool"
 #define PayloadDir "..\payload"

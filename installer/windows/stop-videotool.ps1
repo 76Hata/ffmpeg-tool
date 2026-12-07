@@ -17,4 +17,4 @@ Get-CimInstance Win32_Process | ForEach-Object {
   }
 }
 
-Get-Process | Where-Object { $_.MainWindowTitle -eq "VideoTool" } | Stop-Process -Force -ErrorAction SilentlyContinue
+Get-Process | Where-Object { $_.MainWindowTitle -match '^VideoTool( v\d.*)?$' } | Stop-Process -Force -ErrorAction SilentlyContinue
