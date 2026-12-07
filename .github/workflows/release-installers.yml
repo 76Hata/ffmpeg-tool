@@ -51,10 +51,10 @@ jobs:
           $expectedVersion = (Get-Content -Path 'VERSION' -Raw).Trim()
           $installedVersion = (Get-Content -Path (Join-Path $installDir 'VERSION') -Raw).Trim()
           if ($installedVersion -ne $expectedVersion) { throw "Installed VERSION $installedVersion does not match VERSION $expectedVersion" }
-          $registered = Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall' | ForEach-Object { Get-ItemProperty -LiteralPath $_.PSPath -ErrorAction SilentlyContinue } | Where-Object { $_.DisplayName -eq 'VideoTool' } | Select-Object -First 1
+          $registered = Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall' | ForEach-Object { Get-ItemProperty -LiteralPath $_.PSPath -ErrorAction SilentlyContinue } | Where-Object { $_.DisplayName -like 'VideoTool*' } | Select-Object -First 1
           if (-not $registered) { throw 'VideoTool is not registered for uninstall' }
           if ($registered.DisplayVersion -ne $expectedVersion) { throw "Installer version $($registered.DisplayVersion) does not match VERSION $expectedVersion" }
-          Write-Host "Installer version verified: $($registered.DisplayVersion)"
+          Write-Host "Installer version verified: $($registered.DisplayName) / DisplayVersion $($registered.DisplayVersion)"
           $env:VIDEOTOOL_EXPECTED_VERSION = $expectedVersion
           $env:VIDEOTOOL_HOME = $installDir
           $env:PYTHONIOENCODING = 'utf-8'
