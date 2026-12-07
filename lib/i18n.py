@@ -15,7 +15,8 @@ UI_LANGS = (LANG_JA, LANG_EN)
 MODE_RESIZE = "resize"
 MODE_EXTRACT = "extract"
 MODE_TRANSCRIBE = "transcribe"
-MODES = (MODE_RESIZE, MODE_EXTRACT, MODE_TRANSCRIBE)
+MODE_SLIDES = "slides"
+MODES = (MODE_RESIZE, MODE_EXTRACT, MODE_TRANSCRIBE, MODE_SLIDES)
 
 PRESET_CUSTOM = "custom"
 PRESET_1080 = "1920x1080"
@@ -65,6 +66,9 @@ STRINGS: dict[str, dict[str, str]] = {
         "mode_resize": "リサイズ",
         "mode_extract": "音声抽出",
         "mode_transcribe": "文字起こし",
+        "mode_slides": "スライドキャプチャ",
+        "also_transcribe": "文字起こしも同時に行う",
+        "batch_failed": "一部または全ての処理が失敗しました",
         "settings": "設定",
         "preset": "プリセット",
         "preset_custom": "カスタム",
@@ -80,6 +84,18 @@ STRINGS: dict[str, dict[str, str]] = {
         "bitrate": "ビットレート",
         "model": "モデル",
         "whisper_lang": "言語（空欄で自動）",
+        "timestamp_json": "時刻付きJSONを出力",
+        "capture_slides": "画面変化を画像に保存",
+        "invalid_input": "入力ファイルまたは出力先が不正です",
+        "unsupported_audio_offset": "音声と映像の開始時刻のずれに対応していません",
+        "output_exists": "出力先が既に存在します",
+        "partial_mismatch": "前回の途中結果（{path}）と動画または設定が異なるため続行できません。フォルダを移動または削除してから再実行してください",
+        "partial_kept": "途中結果を残しました: {path}（同じ動画・同じ設定で再実行すると続きから処理します）",
+        "invalid_timestamps": "時刻情報が不正です",
+        "capture_progress": "画像を保存中 {current}/{total}",
+        "capture_ffmpeg_failed": "画面検出処理に失敗しました",
+        "capture_no_frames": "動画フレームを検出できませんでした",
+        "capture_no_frame": "画像を取得できませんでした",
         "output_folder": "出力先フォルダ",
         "pick_folder": "フォルダを選択",
         "open_folder": "フォルダを開く",
@@ -132,6 +148,9 @@ STRINGS: dict[str, dict[str, str]] = {
         "still_working": "処理中... {elapsed}s",
         "ffmpeg_failed": "ffmpeg が終了コード {code} で失敗しました",
         "audio_convert_failed": "音声変換に失敗しました",
+        "no_audio": "音声ストリームがありません",
+        "no_audio_file": "{name} この動画ファイルは音声なしです。",
+        "skipped_no_audio": "スキップ（音声なし）",
         "done_item": "[完了] {name} → {out} ({elapsed})",
         "error_item": "[エラー] {name}: {err}",
         "all_done": "全ファイルの処理が完了しました",
@@ -149,6 +168,9 @@ STRINGS: dict[str, dict[str, str]] = {
         "mode_resize": "Resize",
         "mode_extract": "Extract audio",
         "mode_transcribe": "Transcribe",
+        "mode_slides": "Slide capture",
+        "also_transcribe": "Also transcribe",
+        "batch_failed": "Some or all files failed",
         "settings": "Settings",
         "preset": "Preset",
         "preset_custom": "Custom",
@@ -164,6 +186,18 @@ STRINGS: dict[str, dict[str, str]] = {
         "bitrate": "Bitrate",
         "model": "Model",
         "whisper_lang": "Language (blank = auto)",
+        "timestamp_json": "Save timestamped JSON",
+        "capture_slides": "Capture screen changes",
+        "invalid_input": "Invalid input file or output folder",
+        "unsupported_audio_offset": "Unsupported audio and video start offset",
+        "output_exists": "The output already exists",
+        "partial_mismatch": "The earlier partial result ({path}) was made from a different video or settings. Move or delete that folder, then run again",
+        "partial_kept": "Partial results were kept in: {path} (run again with the same video and settings to continue)",
+        "invalid_timestamps": "Invalid timestamp data",
+        "capture_progress": "Saving images {current}/{total}",
+        "capture_ffmpeg_failed": "Screen detection failed",
+        "capture_no_frames": "No video frames detected",
+        "capture_no_frame": "Could not capture image",
         "output_folder": "Output folder",
         "pick_folder": "Browse",
         "open_folder": "Open folder",
@@ -216,6 +250,9 @@ STRINGS: dict[str, dict[str, str]] = {
         "still_working": "Working… {elapsed}s",
         "ffmpeg_failed": "ffmpeg failed with exit code {code}",
         "audio_convert_failed": "Audio conversion failed",
+        "no_audio": "No audio stream",
+        "no_audio_file": "{name} この動画ファイルは音声なしです。",
+        "skipped_no_audio": "Skipped (no audio)",
         "done_item": "[Done] {name} → {out} ({elapsed})",
         "error_item": "[Error] {name}: {err}",
         "all_done": "All files finished",
@@ -232,6 +269,7 @@ _MODE_LABEL = {
     MODE_RESIZE: "mode_resize",
     MODE_EXTRACT: "mode_extract",
     MODE_TRANSCRIBE: "mode_transcribe",
+    MODE_SLIDES: "mode_slides",
 }
 _PRESET_LABEL = {
     PRESET_CUSTOM: "preset_custom",

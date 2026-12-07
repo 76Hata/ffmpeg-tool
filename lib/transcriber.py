@@ -5,16 +5,24 @@ faster-whisper による文字起こしライブラリ。
 from __future__ import annotations
 
 import os
+import json
 import subprocess
 import tempfile
 import threading
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Callable, Optional, TypedDict
 
 from .cancel import CancelToken, CancelledError, JobError
 from .ffmpeg_utils import get_ffmpeg_path
+from .paths import get_settings_path
 
 ProgressCb = Optional[Callable[..., None]]
+
+
+class TranscriptSegment(TypedDict):
+    start_time: float
+    end_time: float
+    text: str
 
 MODEL_SIZES = ["tiny", "base", "small", "medium", "large-v2", "large-v3"]
 DEFAULT_MODEL = "base"
@@ -65,6 +73,15 @@ def _extract_audio_for_whisper(
             raise CancelledError()
         if process.returncode != 0:
             Path(tmp.name).unlink(missing_ok=True)
+            try:
+                log_path = get_settings_path().parent / "videotool.log"
+                log_path.parent.mkdir(parents=True, exist_ok=True)
+                with log_path.open("a", encoding="utf-8") as log:
+                    log.write(f"audio conversion failed: command={json.dumps(cmd, ensure_ascii=False)}\n"
+                              f"returncode={process.returncode}\nstderr:\n"
+                              + "\n".join(err_tail) + "\n")
+            except OSError:
+                pass
             raise JobError("audio_convert_failed")
         return tmp.name
     finally:
@@ -118,6 +135,7 @@ def transcribe(
     device: str = "cpu",
     progress_cb: ProgressCb = None,
     cancel: Optional[CancelToken] = None,
+    segment_cb: Optional[Callable[[TranscriptSegment], None]] = None,
 ) -> str:
     """
     動画 / 音声ファイルを文字起こしして output_txt に保存する。
@@ -162,29 +180,41 @@ def transcribe(
         waiting = _Heartbeat(progress_cb, "transcribing", 0.2, cancel)
         waiting.__enter__()
         first = True
+        # 認識できた分から順に書く。完了するまで output_txt には触れず、途中で止まっても
+        # ここまでの文字は <output_txt>.partial に残る。
+        partial_txt = output_txt + ".partial"
         try:
-            for segment in segments:
-                if first:
-                    waiting.__exit__(None, None, None)
-                    first = False
-                if cancel:
-                    cancel.raise_if_cancelled()
-                lines.append(segment.text.strip())
-                if progress_cb:
-                    ratio = 0.2 + (segment.end / total_duration) * 0.8
-                    progress_cb(
-                        min(ratio, 0.99),
-                        "progress_time",
-                        current=f"{segment.end:.1f}",
-                        total=f"{total_duration:.1f}",
-                    )
+            with open(partial_txt, "w", encoding="utf-8") as sink:
+                for segment in segments:
+                    if first:
+                        waiting.__exit__(None, None, None)
+                        first = False
+                    if cancel:
+                        cancel.raise_if_cancelled()
+                    text = segment.text.strip()
+                    sink.write(("\n" if lines else "") + text)
+                    sink.flush()
+                    lines.append(text)
+                    if segment_cb:
+                        segment_cb({
+                            "start_time": float(segment.start),
+                            "end_time": float(segment.end),
+                            "text": text,
+                        })
+                    if progress_cb:
+                        ratio = 0.2 + (segment.end / total_duration) * 0.8
+                        progress_cb(
+                            min(ratio, 0.99),
+                            "progress_time",
+                            current=f"{segment.end:.1f}",
+                            total=f"{total_duration:.1f}",
+                        )
         finally:
             if first:
                 waiting.__exit__(None, None, None)
 
+        os.replace(partial_txt, output_txt)
         full_text = "\n".join(lines)
-        with open(output_txt, "w", encoding="utf-8") as f:
-            f.write(full_text)
         if progress_cb:
             progress_cb(1.0, "progress_done")
         return full_text

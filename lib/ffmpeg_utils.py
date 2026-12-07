@@ -76,6 +76,13 @@ def _duration_via_ffmpeg(input_path: str) -> float:
     return int(h) * 3600 + int(mn) * 60 + int(s) + float(f"0.{frac}")
 
 
+def has_audio_stream(input_path: str) -> bool:
+    """入力に音声ストリームが1本以上あるか。"""
+    info = probe_video(input_path)
+    streams = info.get("streams") or []
+    return any(isinstance(s, dict) and s.get("codec_type") == "audio" for s in streams)
+
+
 def probe_video(input_path: str) -> dict:
     """動画の基本情報を取得する。
 

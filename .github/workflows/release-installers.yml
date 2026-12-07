@@ -18,6 +18,71 @@ jobs:
         run: choco install innosetup -y
       - name: Build Setup.exe
         run: powershell -ExecutionPolicy Bypass -File installer/windows/build.ps1
+      - name: Verify clean installation and GUI initialization
+        shell: pwsh
+        timeout-minutes: 40
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $testRoot = Join-Path $env:RUNNER_TEMP 'videotool-install-test'
+          $installDir = Join-Path $testRoot 'app'
+          New-Item -ItemType Directory -Force $testRoot | Out-Null
+          $env:APPDATA = Join-Path $testRoot 'roaming'
+          $env:LOCALAPPDATA = Join-Path $testRoot 'local'
+          $log = Join-Path $testRoot 'install.log'
+          $setup = (Resolve-Path 'dist/VideoTool-Setup-x64.exe').Path
+          $process = Start-Process -FilePath $setup -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=`"$installDir`"", "/LOG=`"$log`"") -PassThru -Wait
+          if (Test-Path $log) { Get-Content $log }
+          if ($process.ExitCode -ne 0) { throw "Installer exited with $($process.ExitCode)" }
+          foreach ($name in @('ffmpeg', 'ffprobe')) {
+            $exe = Join-Path $installDir "bin/$name.exe"
+            if (-not (Test-Path $exe)) { throw "Missing $exe" }
+            & $exe -version
+            if ($LASTEXITCODE -ne 0) { throw "$name failed with $LASTEXITCODE" }
+          }
+          $env:VIDEOTOOL_HOME = $installDir
+          $env:PYTHONIOENCODING = 'utf-8'
+          $guiTest = @'
+          import tkinter as tk
+          from tkinter import messagebox
+          import app
+
+          def fail_dialog(title, message, **kwargs):
+              raise RuntimeError(f"{title}: {message}")
+
+          messagebox.showerror = fail_dialog
+          root = tk.Tk()
+          try:
+              app.VideoToolApp(root)
+              root.update()
+              print("GUI initialization succeeded")
+          finally:
+              root.destroy()
+          '@
+          $guiTest | Set-Content -Encoding UTF8 (Join-Path $installDir 'gui_smoke.py')
+          Push-Location $installDir
+          try {
+            & (Join-Path $installDir 'runtime/python.exe') 'gui_smoke.py'
+            if ($LASTEXITCODE -ne 0) { throw "GUI initialization failed with $LASTEXITCODE" }
+          } finally { Pop-Location }
+          $e2e = (Resolve-Path 'tests/windows_installed_e2e.py').Path
+          Push-Location $installDir
+          try {
+            & (Join-Path $installDir 'runtime/python.exe') $e2e
+            if ($LASTEXITCODE -ne 0) { throw "Installed GUI E2E failed with $LASTEXITCODE" }
+          } finally { Pop-Location }
+          $launcher = Start-Process -FilePath (Join-Path $installDir 'VideoTool.exe') -WorkingDirectory $installDir -PassThru
+          try {
+            $window = $null
+            for ($i = 0; $i -lt 30; $i++) {
+              Start-Sleep -Seconds 1
+              $window = Get-Process -Name pythonw -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq (Join-Path $installDir 'runtime/pythonw.exe') -and $_.MainWindowTitle -eq 'VideoTool' } | Select-Object -First 1
+              if ($window) { break }
+            }
+            if (-not $window) { throw 'Installed launcher did not open the VideoTool window' }
+          } finally {
+            Get-Process -Name pythonw -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq (Join-Path $installDir 'runtime/pythonw.exe') } | Stop-Process -Force
+            if (-not $launcher.HasExited) { Stop-Process -Id $launcher.Id -Force -ErrorAction SilentlyContinue }
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: windows-installer

@@ -10,7 +10,7 @@ from unittest.mock import patch
 import tkinter as tk
 
 from app import FileItem, VideoToolApp
-from lib.i18n import LANG_EN, LANG_JA, MODE_TRANSCRIBE, STATUS_DONE, t
+from lib.i18n import LANG_EN, LANG_JA, MODE_TRANSCRIBE, MODE_SLIDES, STATUS_DONE, STATUS_ERROR, t
 
 
 def _pump(root: tk.Tk, app: VideoToolApp, timeout: float = 8.0) -> None:
@@ -117,6 +117,95 @@ class TranscribeUIE2ETests(unittest.TestCase):
         self.assertEqual(self.app.progress_var.get(), 100)
         self.assertEqual(self.app.status_var.get(), t(LANG_JA, "finished"))
         self.assertEqual(self.app.files[0].status, STATUS_DONE)
+
+    def test_lecture_options_are_forwarded_to_core(self) -> None:
+        self.app.mode_var.set(MODE_SLIDES)
+        self.app.also_transcribe_var.set(True)
+        self.app._on_mode_change()
+        with patch("lib.lecture.use_case.run_lecture_job") as run:
+            self._start_and_wait()
+        self.assertEqual(self.app.files[0].status, STATUS_DONE)
+        args, kwargs = run.call_args
+        self.assertEqual(args[0], self.tmp_path / "sample.mp4")
+        self.assertEqual(args[1], self.tmp_path)
+        self.assertTrue(args[2].write_transcript_json)
+        self.assertTrue(args[2].capture_slides)
+        self.assertTrue(args[2].transcribe_enabled)
+        self.assertEqual(args[2].output_txt, self.tmp_path / "sample.txt")
+        self.assertIsNotNone(kwargs["cancel"])
+
+    def test_threshold_selection_is_saved_restored_and_forwarded(self) -> None:
+        self.assertEqual(self.app.scene_threshold_var.get(), "0.05")
+        self.app.mode_var.set(MODE_SLIDES)
+        self.app._on_mode_change()
+        self.app.ui_lang = LANG_JA
+        self.app._apply_ui_text()
+        labels = self.app.scene_threshold_box.cget("values")
+        self.assertEqual(len(labels), 6)
+        self.assertIn("微小な変化も検出対象", labels[-1])
+        self.app.scene_threshold_box.current(4)
+        self.app._on_threshold_selected()
+        self.assertEqual(self.app._collect_settings()["scene_threshold"], 0.02)
+        with patch("lib.lecture.use_case.run_lecture_job") as run:
+            self._start_and_wait()
+        self.assertEqual(run.call_args.args[2].scene_threshold, 0.02)
+        self.app._apply_settings({"scene_threshold": 0.10})
+        self.app._apply_ui_text()
+        self.assertEqual(self.app.scene_threshold_var.get(), "0.10")
+        self.assertTrue(self.app.scene_threshold_display.get().startswith("0.10"))
+        self.app._apply_settings({"scene_threshold": "invalid"})
+        self.assertEqual(self.app.scene_threshold_var.get(), "0.05")
+
+    def test_resolution_defaults_restores_and_forwards(self) -> None:
+        self.assertFalse(self.app.timestamp_json_var.get())
+        self.assertTrue(self.app.also_transcribe_var.get())
+        self.assertEqual(self.app.output_resolution_var.get(), "original")
+        self.app.mode_var.set(MODE_SLIDES)
+        self.app._on_mode_change()
+        self.assertEqual(len(self.app.output_resolution_box.cget("values")), 5)
+        self.app.output_resolution_box.current(2)
+        self.app._on_output_resolution_selected()
+        self.assertEqual(self.app._collect_settings()["output_resolution"], "1280x720")
+        with patch("lib.lecture.use_case.run_lecture_job") as run:
+            self._start_and_wait()
+        self.assertEqual(run.call_args.args[2].output_resolution, (1280, 720))
+        self.app._apply_settings({"output_resolution": "640x360", "timestamp_json": True})
+        self.app._apply_ui_text()
+        self.assertEqual(self.app.output_resolution_var.get(), "640x360")
+        self.assertTrue(self.app.timestamp_json_var.get())
+        self.app._apply_settings({"output_resolution": "invalid"})
+        self.assertEqual(self.app.output_resolution_var.get(), "original")
+
+    def test_remove_selected_files_does_not_delete_disk_and_blocks_while_busy(self) -> None:
+        source = self.tmp_path / "sample.mp4"
+        source.write_bytes(b"source")
+        self.app.tree.selection_set("0")
+        self.app.busy = True
+        self.app.btn_remove_files.invoke()
+        self.assertEqual(len(self.app.files), 1)
+        self.app.busy = False
+        self.app.btn_remove_files.invoke()
+        self.assertEqual(self.app.files, [])
+        self.assertEqual(source.read_bytes(), b"source")
+
+    def test_slide_only_disables_transcription_controls(self) -> None:
+        self.app.also_transcribe_var.set(False)
+        self.app.mode_var.set(MODE_SLIDES)
+        self.app._on_mode_change()
+        self.assertEqual(str(self.app.model_box.cget("state")), "disabled")
+        self.assertEqual(str(self.app.language_entry.cget("state")), "disabled")
+        with patch("lib.lecture.use_case.run_lecture_job") as run:
+            self._start_and_wait()
+        options = run.call_args.args[2]
+        self.assertTrue(options.capture_slides)
+        self.assertFalse(options.transcribe_enabled)
+        self.assertFalse(options.write_transcript_json)
+
+    def test_failed_batch_does_not_report_success(self) -> None:
+        with patch("app.transcribe", side_effect=RuntimeError("failure")):
+            self._start_and_wait()
+        self.assertEqual(self.app.files[0].status, STATUS_ERROR)
+        self.assertEqual(self.app.status_var.get(), t(self.app.ui_lang, "batch_failed"))
 
     def test_language_switch_during_run_does_not_block_completion(self) -> None:
         self.app.ui_lang = LANG_EN

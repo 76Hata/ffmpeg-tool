@@ -15,13 +15,15 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
 from lib.cancel import CancelToken, CancelledError, JobError
-from lib.ffmpeg_utils import get_ffmpeg_path
+from lib.ffmpeg_utils import get_ffmpeg_path, has_audio_stream
 from lib.i18n import (
     AUTHOR_LINKS,
     LANG_EN,
     LANG_JA,
     MODE_EXTRACT,
     MODE_RESIZE,
+    MODE_TRANSCRIBE,
+    MODE_SLIDES,
     MODES,
     PRESET_KEYS,
     PRESET_SIZES,
@@ -40,6 +42,7 @@ from lib.i18n import (
     status_label,
     t,
 )
+from lib.lecture.workspace import partial_dir_for
 from lib.paths import get_settings_path
 from lib.transcriber import DEFAULT_MODEL, MODEL_SIZES, transcribe
 from lib.video_processor import AUDIO_FORMATS, SUPPORTED_VIDEO_EXTS, extract_audio, resize_video
@@ -119,6 +122,25 @@ def _write_settings(data: dict) -> None:
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
+SLIDE_THRESHOLDS = ("0.30", "0.15", "0.10", "0.05", "0.02", "0.01")
+SLIDE_THRESHOLD_DEFAULT = "0.05"
+OUTPUT_RESOLUTIONS = ("original", "1920x1080", "1280x720", "960x540", "640x360")
+SLIDE_SENSITIVITY = {
+    LANG_JA: ("低い", "現行の暫定設定", "やや高い", "高い", "非常に高い", "微小な変化も検出対象"),
+    LANG_EN: ("Low", "Previous provisional setting", "Moderately high", "High", "Very high", "Detect subtle changes"),
+}
+
+
+def _threshold_value(value: object) -> str:
+    try:
+        formatted = f"{float(value):.2f}"
+        if float(value) == float(formatted) and formatted in SLIDE_THRESHOLDS:
+            return formatted
+    except (TypeError, ValueError, OverflowError):
+        pass
+    return SLIDE_THRESHOLD_DEFAULT
+
+
 class VideoToolApp:
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
@@ -156,6 +178,13 @@ class VideoToolApp:
         self.bitrate_var = tk.StringVar(value="192k")
         self.model_var = tk.StringVar(value=DEFAULT_MODEL)
         self.lang_var = tk.StringVar(value="ja")
+        self.timestamp_json_var = tk.BooleanVar(value=False)
+        self.capture_slides_var = tk.BooleanVar(value=False)
+        self.also_transcribe_var = tk.BooleanVar(value=True)
+        self.output_resolution_var = tk.StringVar(value="original")
+        self.output_resolution_display = tk.StringVar()
+        self.scene_threshold_var = tk.StringVar(value=SLIDE_THRESHOLD_DEFAULT)
+        self.scene_threshold_display = tk.StringVar()
         self.progress_var = tk.DoubleVar(value=0.0)
         self.status_var = tk.StringVar()
         self.count_var = tk.StringVar()
@@ -344,12 +373,42 @@ class VideoToolApp:
         trow.pack(fill="x", padx=8, pady=6)
         self.lbl_model = ttk.Label(trow)
         self.lbl_model.pack(side="left")
-        ttk.Combobox(
+        self.model_box = ttk.Combobox(
             trow, textvariable=self.model_var, values=MODEL_SIZES, state="readonly", width=12
-        ).pack(side="left", padx=8)
+        )
+        self.model_box.pack(side="left", padx=8)
         self.lbl_whisper_lang = ttk.Label(trow)
         self.lbl_whisper_lang.pack(side="left")
-        ttk.Entry(trow, textvariable=self.lang_var, width=8).pack(side="left", padx=8)
+        self.language_entry = ttk.Entry(trow, textvariable=self.lang_var, width=8)
+        self.language_entry.pack(side="left", padx=8)
+
+        extra = ttk.Frame(self.transcribe_frame)
+        extra.pack(fill="x", padx=8, pady=4)
+        self.chk_timestamp_json = ttk.Checkbutton(extra, variable=self.timestamp_json_var)
+        self.chk_timestamp_json.pack(side="left", padx=(0, 12))
+        self.chk_also_transcribe = ttk.Checkbutton(
+            extra, variable=self.also_transcribe_var, command=self._update_transcribe_controls
+        )
+
+        self.threshold_row = ttk.Frame(self.transcribe_frame)
+        self.lbl_scene_threshold = ttk.Label(self.threshold_row)
+        self.lbl_scene_threshold.pack(side="left")
+        self.scene_threshold_box = ttk.Combobox(
+            self.threshold_row, textvariable=self.scene_threshold_display,
+            state="readonly", width=32,
+        )
+        self.scene_threshold_box.pack(side="left", padx=8)
+        self.scene_threshold_box.bind("<<ComboboxSelected>>", self._on_threshold_selected)
+
+        self.output_resolution_row = ttk.Frame(self.transcribe_frame)
+        self.lbl_output_resolution = ttk.Label(self.output_resolution_row)
+        self.lbl_output_resolution.pack(side="left")
+        self.output_resolution_box = ttk.Combobox(
+            self.output_resolution_row, textvariable=self.output_resolution_display,
+            state="readonly", width=20,
+        )
+        self.output_resolution_box.pack(side="left", padx=8)
+        self.output_resolution_box.bind("<<ComboboxSelected>>", self._on_output_resolution_selected)
 
         self.out_frame = ttk.LabelFrame(self.root)
         self.out_frame.pack(fill="x", **pad)
@@ -367,6 +426,8 @@ class VideoToolApp:
         self.btn_add_files.pack(side="left")
         self.btn_add_folder = ttk.Button(actions, command=self._add_folder)
         self.btn_add_folder.pack(side="left", padx=6)
+        self.btn_remove_files = ttk.Button(actions, command=self._remove_selected_files)
+        self.btn_remove_files.pack(side="left", padx=(0, 6))
         self.btn_clear = ttk.Button(actions, command=self._clear_files)
         self.btn_clear.pack(side="left")
         ttk.Label(actions, textvariable=self.count_var).pack(side="right")
@@ -414,12 +475,19 @@ class VideoToolApp:
         self.lbl_bitrate.configure(text=self._("bitrate"))
         self.lbl_model.configure(text=self._("model"))
         self.lbl_whisper_lang.configure(text=self._("whisper_lang"))
+        self.chk_timestamp_json.configure(text=self._("timestamp_json"))
+        self.chk_also_transcribe.configure(text=self._("also_transcribe"))
+        self.lbl_scene_threshold.configure(text="検出閾値" if lang == LANG_JA else "Detection threshold")
+        self._update_threshold_labels()
+        self.lbl_output_resolution.configure(text="出力画像の解像度" if lang == LANG_JA else "Output image resolution")
+        self._update_output_resolution_labels()
         self.out_frame.configure(text=self._("output_folder"))
         self.btn_pick_out.configure(text=self._("pick_folder"))
         self.btn_open_out.configure(text=self._("open_folder"))
         self.btn_add_files.configure(text=self._("add_files"))
         self.btn_add_folder.configure(text=self._("add_folder"))
         self.btn_clear.configure(text=self._("clear_list"))
+        self.btn_remove_files.configure(text="ファイルを削除" if lang == LANG_JA else "Remove files")
         headings = {
             "no": "col_no",
             "name": "col_name",
@@ -515,6 +583,11 @@ class VideoToolApp:
             self.model_var.set(model)
         if "language" in data:
             self.lang_var.set(str(data.get("language") or ""))
+        self.timestamp_json_var.set(bool(data.get("timestamp_json", False)))
+        self.capture_slides_var.set(bool(data.get("capture_slides", False)))
+        self.scene_threshold_var.set(_threshold_value(data.get("scene_threshold")))
+        resolution = data.get("output_resolution", "original")
+        self.output_resolution_var.set(resolution if resolution in OUTPUT_RESOLUTIONS else "original")
         files_dir = str(data.get("last_files_dir") or "").strip()
         if files_dir and Path(files_dir).is_dir():
             self.last_files_dir = files_dir
@@ -537,6 +610,10 @@ class VideoToolApp:
             "bitrate": self.bitrate_var.get(),
             "model": self.model_var.get(),
             "language": self.lang_var.get(),
+            "timestamp_json": bool(self.timestamp_json_var.get()),
+            "capture_slides": bool(self.capture_slides_var.get()),
+            "scene_threshold": float(_threshold_value(self.scene_threshold_var.get())),
+            "output_resolution": self.output_resolution_var.get(),
             "last_files_dir": self.last_files_dir,
             "last_folder_dir": self.last_folder_dir,
             "geometry": self.root.geometry(),
@@ -570,6 +647,10 @@ class VideoToolApp:
             self.bitrate_var,
             self.model_var,
             self.lang_var,
+            self.timestamp_json_var,
+            self.capture_slides_var,
+            self.scene_threshold_var,
+            self.output_resolution_var,
         ):
             var.trace_add("write", self._schedule_save)
 
@@ -643,6 +724,48 @@ class VideoToolApp:
             self.audio_frame.pack(fill="x")
         else:
             self.transcribe_frame.pack(fill="x")
+            self.chk_timestamp_json.pack_forget()
+            self.chk_also_transcribe.pack_forget()
+            self.threshold_row.pack_forget()
+            self.output_resolution_row.pack_forget()
+            if mode == MODE_SLIDES:
+                self.chk_also_transcribe.pack(side="left")
+                self.threshold_row.pack(fill="x", padx=8, pady=4)
+                self.output_resolution_row.pack(fill="x", padx=8, pady=4)
+            else:
+                self.chk_timestamp_json.pack(side="left", padx=(0, 12))
+            self._update_transcribe_controls()
+
+    def _update_threshold_labels(self) -> None:
+        labels = tuple(
+            f"{value} - {description}"
+            for value, description in zip(SLIDE_THRESHOLDS, SLIDE_SENSITIVITY[self.ui_lang])
+        )
+        self.scene_threshold_box.configure(values=labels)
+        index = SLIDE_THRESHOLDS.index(_threshold_value(self.scene_threshold_var.get()))
+        self.scene_threshold_box.current(index)
+
+    def _on_threshold_selected(self, _event=None) -> None:
+        index = self.scene_threshold_box.current()
+        if 0 <= index < len(SLIDE_THRESHOLDS):
+            self.scene_threshold_var.set(SLIDE_THRESHOLDS[index])
+
+    def _update_output_resolution_labels(self) -> None:
+        labels = (("オリジナル" if self.ui_lang == LANG_JA else "Original"),
+                  "1920 × 1080", "1280 × 720", "960 × 540", "640 × 360")
+        self.output_resolution_box.configure(values=labels)
+        value = self.output_resolution_var.get()
+        self.output_resolution_box.current(OUTPUT_RESOLUTIONS.index(value) if value in OUTPUT_RESOLUTIONS else 0)
+
+    def _on_output_resolution_selected(self, _event=None) -> None:
+        index = self.output_resolution_box.current()
+        if 0 <= index < len(OUTPUT_RESOLUTIONS):
+            self.output_resolution_var.set(OUTPUT_RESOLUTIONS[index])
+
+    def _update_transcribe_controls(self) -> None:
+        enabled = normalize_mode(self.mode_var.get()) != MODE_SLIDES or self.also_transcribe_var.get()
+        self.model_box.configure(state="readonly" if enabled else "disabled")
+        self.language_entry.configure(state="normal" if enabled else "disabled")
 
     def _apply_preset(self) -> None:
         if self._updating_ui:
@@ -719,6 +842,14 @@ class VideoToolApp:
         else:
             self.status_var.set(self._(empty_key))
 
+    def _remove_selected_files(self) -> None:
+        if self.busy:
+            return
+        selected = {int(iid) for iid in self.tree.selection()}
+        if selected:
+            self.files = [item for index, item in enumerate(self.files) if index not in selected]
+            self._refresh_table()
+
     def _clear_files(self) -> None:
         if self.busy:
             return
@@ -773,7 +904,13 @@ class VideoToolApp:
             }
         if mode == MODE_EXTRACT:
             return {"format": self.audio_fmt_var.get(), "bitrate": self.bitrate_var.get()}
-        return {"model": self.model_var.get(), "language": self.lang_var.get().strip()}
+        return {"model": self.model_var.get(), "language": self.lang_var.get().strip(),
+                "timestamp_json": bool(self.timestamp_json_var.get()) if mode == MODE_TRANSCRIBE else bool(self.also_transcribe_var.get()),
+                "capture_slides": mode == MODE_SLIDES,
+                "scene_threshold": float(_threshold_value(self.scene_threshold_var.get())),
+                "transcribe_enabled": mode == MODE_TRANSCRIBE or bool(self.also_transcribe_var.get()),
+                "output_resolution": (tuple(map(int, self.output_resolution_var.get().split("x")))
+                                      if self.output_resolution_var.get() in OUTPUT_RESOLUTIONS[1:] else None)}
 
     def _set_item_message(self, item: FileItem, key: str = "", **kwargs) -> None:
         item.message_key = key
@@ -868,6 +1005,14 @@ class VideoToolApp:
                 ui(self._refresh_table)
                 start = time.time()
 
+                def note_partial_results(file_item=item) -> None:
+                    """スライド取得が止まったとき、残った途中結果の場所を知らせる。"""
+                    if mode != MODE_SLIDES:
+                        return
+                    partial = partial_dir_for(Path(output_dir), Path(file_item.path).stem)
+                    if partial.is_dir():
+                        ui(lambda p=str(partial): self._log(self._("partial_kept", path=p)))
+
                 def progress_cb(
                     ratio: float,
                     key: str,
@@ -885,6 +1030,23 @@ class VideoToolApp:
 
                 try:
                     stem = Path(item.path).stem
+                    file_name = Path(item.path).name
+                    needs_audio = mode in (MODE_EXTRACT, MODE_TRANSCRIBE)
+                    slides_want_transcript = mode == MODE_SLIDES and bool(
+                        params.get("transcribe_enabled")
+                    )
+                    missing_audio = False
+                    if needs_audio or slides_want_transcript:
+                        missing_audio = not has_audio_stream(item.path)
+                    if needs_audio and missing_audio:
+                        item.status = STATUS_DONE
+                        item.elapsed = time.time() - start
+                        self._set_item_message(item, "skipped_no_audio")
+                        ui(lambda n=file_name: self._log(self._("no_audio_file", name=n)))
+                        ui(self._refresh_table)
+                        continue
+                    if slides_want_transcript and missing_audio:
+                        ui(lambda n=file_name: self._log(self._("no_audio_file", name=n)))
                     if mode == MODE_RESIZE:
                         out = str(Path(output_dir) / f"{stem}_resized.mp4")
                         resize_video(
@@ -914,16 +1076,38 @@ class VideoToolApp:
                         item.message = Path(out).name
                     else:
                         out = str(Path(output_dir) / f"{stem}.txt")
-                        transcribe(
-                            item.path,
-                            out,
-                            model_size=params["model"],
-                            language=params.get("language") or None,
-                            progress_cb=progress_cb,
-                            cancel=self._cancel_token,
-                        )
+                        write_json = bool(params.get("timestamp_json"))
+                        capture = bool(params.get("capture_slides"))
+                        do_transcribe = bool(params.get("transcribe_enabled"))
+                        if slides_want_transcript and missing_audio:
+                            write_json = False
+                            do_transcribe = False
+                        if write_json or capture:
+                            from lib.lecture.models import LectureOptions
+                            from lib.lecture.use_case import run_lecture_job
+
+                            run_lecture_job(
+                                Path(item.path), Path(output_dir),
+                                LectureOptions(
+                                    write_transcript_json=write_json,
+                                    capture_slides=capture,
+                                    scene_threshold=params["scene_threshold"],
+                                    output_resolution=params["output_resolution"],
+                                    model_size=params["model"],
+                                    language=params.get("language") or None,
+                                    transcribe_enabled=do_transcribe,
+                                    output_txt=Path(out),
+                                ),
+                                progress_cb=progress_cb, cancel=self._cancel_token,
+                            )
+                        else:
+                            transcribe(
+                                item.path, out, model_size=params["model"],
+                                language=params.get("language") or None,
+                                progress_cb=progress_cb, cancel=self._cancel_token,
+                            )
                         self._set_item_message(item)
-                        item.message = Path(out).name
+                        item.message = (f"{stem}_lecture" if mode == MODE_SLIDES else Path(out).name)
                     item.status = STATUS_DONE
                     item.elapsed = time.time() - start
                     ui(lambda n=item.name, m=item.message, e=item.elapsed: self._log(
@@ -935,26 +1119,36 @@ class VideoToolApp:
                     item.elapsed = time.time() - start
                     self._set_item_message(item, "cancelled_item")
                     ui(lambda n=item.name: self._log(self._("error_item", name=n, err=self._("cancelled_item"))))
+                    note_partial_results()
                     ui(self._refresh_table)
                     break
                 except JobError as exc:
-                    item.status = STATUS_ERROR
                     item.elapsed = time.time() - start
-                    self._set_item_message(item, exc.key, **exc.kwargs)
-                    ui(lambda n=item.name, e=exc: self._log(
-                        self._("error_item", name=n, err=self._(e.key, **e.kwargs))
-                    ))
+                    if exc.key == "no_audio":
+                        item.status = STATUS_DONE
+                        self._set_item_message(item, "skipped_no_audio")
+                        ui(lambda n=Path(item.path).name: self._log(
+                            self._("no_audio_file", name=n)
+                        ))
+                    else:
+                        item.status = STATUS_ERROR
+                        self._set_item_message(item, exc.key, **exc.kwargs)
+                        ui(lambda n=item.name, e=exc: self._log(
+                            self._("error_item", name=n, err=self._(e.key, **e.kwargs))
+                        ))
+                        note_partial_results()
                 except Exception as exc:
                     item.status = STATUS_ERROR
                     item.elapsed = time.time() - start
                     self._set_item_message(item)
                     item.message = str(exc)[:80]
                     ui(lambda n=item.name, e=exc: self._log(self._("error_item", name=n, err=e)))
+                    note_partial_results()
                 ui(self._refresh_table)
         finally:
-            ui(lambda: self._finish_batch(job_id, cancelled))
+            ui(lambda: self._finish_batch(job_id, cancelled, any(i.status == STATUS_ERROR for i in pending)))
 
-    def _finish_batch(self, job_id: int, cancelled: bool) -> None:
+    def _finish_batch(self, job_id: int, cancelled: bool, failed: bool = False) -> None:
         if self._job_id != job_id:
             return
         self._pending_progress = None
@@ -965,6 +1159,10 @@ class VideoToolApp:
             self._reset_progress()
             self.status_var.set(self._("cancelled"))
             self._log(self._("all_cancelled"))
+        elif failed:
+            self._reset_progress()
+            self.status_var.set(self._("batch_failed"))
+            self._log(self._("batch_failed"))
         else:
             self.progress_var.set(100)
             try:
